@@ -35,15 +35,32 @@ uv run python benchmarks/dashboard_server.py \
 ```
 
 The internal page exposes an independent-system selector, the global readiness
-decision, seven resource charts and a **Start** button. Start runs the frozen
-default of 1,000 events, 1,000 graph nodes, seven timed repetitions and five
-logarithmically spaced real workloads. Every marker is a measured workload;
-connecting lines interpolate only contiguous qualified points and never bridge
-an invalid measurement. The browser receives every completed point, phase and
-log over a local Server-Sent Events stream over HTTP/1.1, so the SVG lines grow
-while the benchmark is running. At each point, ingestion uses at least three
-fresh stores in alternating system order and reports medians rather than a
-favorable observation.
+decision, seven resource charts and a **Start** button. Start now selects the
+bounded `stress` profile: 25,000 events, 25,000 graph nodes, eleven timed
+repetitions, two discarded warmups and eight logarithmically spaced real
+workloads. A `standard` profile remains available through the JSON API for quick
+diagnostics.
+
+The stress campaign derives one fixture seed per point with SHA-256 from a
+published master seed. The resulting workload varies Unicode, project scope,
+payload length, duplicates and background graph topology while retaining the
+planted exact, temporal, isolation and two-hop oracles. Each point uses its
+derived seed; all fresh trials inside that point receive the identical canonical
+workload in alternating system order. The same seed recreates the same fixture;
+distinct point seeds must produce distinct workload hashes.
+
+Every solid marker is a completed measured workload. During a point, callbacks
+run only after a real timer stops and stream the running median as a hollow,
+dashed provisional endpoint. Provisional values never enter ranking, gates,
+the recorded series or the technical report. Connecting-line animation is only
+visual interpolation between received values and never creates a sample.
+
+The browser receives progress, observations, completed points, phases and logs
+over a local Server-Sent Events stream over HTTP/1.1. Events carry a stable run
+ID and monotonic sequence; the current progress and provisional point live in
+the snapshot, so reload reconciliation does not turn a missed animation into a
+measurement. The local bounded protocol uses a lossless subscriber queue rather
+than silently deleting old events.
 
 Runs with fewer than three query repetitions are visibly marked
 **EXPERIMENTAL** and emit neither a ranking nor a decision conclusion. This is
@@ -134,7 +151,12 @@ extractor passes the same frozen gate.
 The server uses only Python's standard library and serves local assets.
 It does not use a CDN, send telemetry or execute browser-provided shell text.
 Input is restricted to bounded integers, one benchmark may run at a time, and
-the generated fixture lives in a temporary directory.
+the generated fixture lives in a temporary directory. The stress profile runs a
+disk/RAM preflight, enforces a total deadline and deletes each point's stores
+before advancing. Start/end evidence records process and child CPU time, peak
+RSS where the platform exposes it, `/proc` I/O counters when available and
+temporary-disk capacity. These harness-level counters do not claim per-system
+resource attribution.
 
 `POST /api/run` accepts JSON only and rejects cross-origin browser requests, so
 another site cannot spend local CPU by submitting a form to the loopback
@@ -152,9 +174,20 @@ Endpoints:
 | `GET /api/report?target=...` | download the completed run as an auditable HTML report |
 | `POST /api/run` | start one bounded benchmark run |
 
+## Loading and streaming states
+
+Within the fixed desktop layout the active run exposes the point, stage, system
+and real observation count. The button and workspace remain `aria-busy` while
+the status progresses through fixture preparation, ingest, exact retrieval,
+graph retrieval and point consolidation. A determined stage advances smoothly;
+work with no observable substeps uses an indeterminate indicator. Error and
+deadline states remove provisional evidence and never produce a reportable
+decision.
+
 ## Interpretation limits
 
-The frozen synthetic workload is useful for regression and architecture
-qualification. It does not yet prove answer quality on public long-memory
-datasets. CPU time, peak memory, energy and model/API cost also remain outside
-the current measurement.
+The seeded synthetic workload is useful for regression, local stress and
+architecture qualification. It does not yet prove answer quality on public
+long-memory datasets, multi-client concurrency, saturation, soak stability or
+energy/model/API cost. Process-tree counters identify machine pressure but do
+not make dissimilar in-process and CLI boundaries universally rankable.

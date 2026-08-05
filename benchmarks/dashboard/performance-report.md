@@ -14,11 +14,11 @@ Medição local em Chromium headless, 1440 × 900, `127.0.0.1`.
 
 | Recurso | Bruto | gzip aproximado |
 | --- | ---: | ---: |
-| HTML | 9.590 B | 2.601 B |
+| HTML | 10.704 B | 2.827 B |
 | CSS base | 8.159 B | 2.257 B |
-| CSS da bancada | 17.314 B | 3.856 B |
-| JavaScript | 27.153 B | 7.582 B |
-| Total | 62.216 B | 16.296 B |
+| CSS da bancada | 23.640 B | 4.990 B |
+| JavaScript | 45.883 B | 11.566 B |
+| Total | 88.386 B | 21.640 B |
 
 O snapshot preenchido em `/api/state` mediu 104.865 B nesta execução. O servidor local não comprime respostas.
 
@@ -26,5 +26,7 @@ O snapshot preenchido em `/api/state` mediu 104.865 B nesta execução. O servid
 
 - Apenas CSS/SVG determinístico.
 - Nenhum renderizador contínuo compete com o benchmark.
-- Pulso contínuo existe somente enquanto há uma carga ativa.
+- Eventos são coalescidos por `requestAnimationFrame`; progresso sem nova
+  observação não reconstrói os SVGs.
+- Pulso e indicadores contínuos existem somente enquanto há uma carga ativa.
 - Fades não tocam no relógio nem nos dados medidos.

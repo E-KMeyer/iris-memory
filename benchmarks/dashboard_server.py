@@ -16,6 +16,7 @@ import importlib.util
 import json
 import math
 import os
+import platform
 import queue
 import shutil
 import signal
@@ -48,6 +49,30 @@ MAX_REQUEST_BYTES = 16_384
 MAX_REPORT_BYTES = 8 * 1024 * 1024
 MIN_QUERY_REPEATS_FOR_CONCLUSION = 3
 SOURCE_AUDIT_PATH = PROJECT_ROOT / "docs" / "SOURCE_AUDIT.md"
+
+STANDARD_PROFILE = {
+    "events": 1_000,
+    "graph_nodes": 1_000,
+    "repeats": 7,
+    "samples": 5,
+    "warmups": 0,
+    "fixture_seed": 0,
+    "deadline_seconds": 600,
+}
+STRESS_PROFILE = {
+    "events": 25_000,
+    "graph_nodes": 25_000,
+    "repeats": 11,
+    "samples": 8,
+    "warmups": 2,
+    "fixture_seed": 20_260_805,
+    "deadline_seconds": 1_800,
+}
+PROFILE_DEFAULTS = {
+    "standard": STANDARD_PROFILE,
+    "stress": STRESS_PROFILE,
+}
+STRESS_FIXTURE_PROFILE = "randomized_mixed"
 
 SYSTEM_LABELS = {
     "iris_memory": "Iris Memory",
@@ -362,12 +387,73 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
-def _validate_config(raw: dict[str, Any]) -> dict[str, int]:
+def _resource_snapshot() -> dict[str, Any]:
+    """Capture local harness pressure without adding a runtime dependency."""
+
+    maximum_rss_bytes: int | None = None
+    child_maximum_rss_bytes: int | None = None
+    try:
+        import resource
+
+        self_usage = resource.getrusage(resource.RUSAGE_SELF)
+        child_usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+        multiplier = 1 if sys.platform == "darwin" else 1024
+        maximum_rss_bytes = int(self_usage.ru_maxrss * multiplier)
+        child_maximum_rss_bytes = int(child_usage.ru_maxrss * multiplier)
+    except (ImportError, OSError, ValueError):
+        pass
+
+    io_counters: dict[str, int] = {}
+    try:
+        for line in Path("/proc/self/io").read_text(encoding="utf-8").splitlines():
+            key, separator, value = line.partition(":")
+            if separator and value.strip().isdigit():
+                io_counters[key] = int(value.strip())
+    except OSError:
+        pass
+
+    available_memory_bytes: int | None = None
+    try:
+        memory_lines = Path("/proc/meminfo").read_text(encoding="utf-8").splitlines()
+        available_line = next(
+            line for line in memory_lines if line.startswith("MemAvailable:")
+        )
+        available_memory_bytes = int(available_line.split()[1]) * 1024
+    except (OSError, StopIteration, ValueError, IndexError):
+        pass
+
+    process_times = os.times()
+    return {
+        "captured_at": _utc_now(),
+        "monotonic_seconds": time.monotonic(),
+        "logical_cpu_count": os.cpu_count(),
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "process_user_cpu_seconds": process_times.user,
+        "process_system_cpu_seconds": process_times.system,
+        "children_user_cpu_seconds": process_times.children_user,
+        "children_system_cpu_seconds": process_times.children_system,
+        "process_maximum_rss_bytes": maximum_rss_bytes,
+        "children_maximum_rss_bytes": child_maximum_rss_bytes,
+        "available_memory_bytes": available_memory_bytes,
+        "process_io": io_counters or None,
+        "temporary_disk_free_bytes": shutil.disk_usage(tempfile.gettempdir()).free,
+    }
+
+
+def _validate_config(raw: dict[str, Any]) -> dict[str, Any]:
+    profile = raw.get("profile", "stress")
+    if not isinstance(profile, str) or profile not in PROFILE_DEFAULTS:
+        raise ValueError("profile must be standard or stress")
+    defaults = PROFILE_DEFAULTS[profile]
     constraints = {
-        "events": (10, 100_000, 1_000),
-        "graph_nodes": (3, 100_000, None),
-        "repeats": (1, 30, 7),
-        "samples": (3, 8, 5),
+        "events": (10, 100_000, defaults["events"]),
+        "graph_nodes": (3, 100_000, defaults["graph_nodes"]),
+        "repeats": (1, 30, defaults["repeats"]),
+        "samples": (3, 8, defaults["samples"]),
+        "warmups": (0, 5, defaults["warmups"]),
+        "fixture_seed": (0, 2_147_483_647, defaults["fixture_seed"]),
+        "deadline_seconds": (30, 7_200, defaults["deadline_seconds"]),
     }
     validated: dict[str, int] = {}
     for field, (minimum, maximum, default) in constraints.items():
@@ -379,7 +465,7 @@ def _validate_config(raw: dict[str, Any]) -> dict[str, int]:
         if not minimum <= value <= maximum:
             raise ValueError(f"{field} must be between {minimum} and {maximum}")
         validated[field] = value
-    return validated
+    return {"profile": profile, **validated}
 
 
 def _sweep_values(maximum: int, *, minimum: int, samples: int) -> list[int]:
@@ -393,7 +479,7 @@ def _sweep_values(maximum: int, *, minimum: int, samples: int) -> list[int]:
     return list(dict.fromkeys(values))
 
 
-def _paired_sweep(config: dict[str, int]) -> list[tuple[int, int]]:
+def _paired_sweep(config: dict[str, Any]) -> list[tuple[int, int]]:
     """Return the exact event/node coordinates a dashboard run must measure."""
 
     event_points = _sweep_values(
@@ -413,6 +499,37 @@ def _paired_sweep(config: dict[str, int]) -> list[tuple[int, int]]:
             for index in range(point_count)
         ]
     return list(zip(event_points, graph_points, strict=True))
+
+
+def _fixture_subseed(master_seed: int, *, point_index: int) -> int:
+    material = f"iris-heavy-v1:{master_seed}:{point_index}".encode()
+    return int.from_bytes(hashlib.sha256(material).digest()[:4], "big") & 0x7FFFFFFF
+
+
+def _workload_plan(config: dict[str, Any]) -> list[dict[str, Any]]:
+    """Bind every measured load to its deterministic fixture identity."""
+
+    profile = config.get("profile", "standard")
+    master_seed = int(config.get("fixture_seed", 0))
+    plan: list[dict[str, Any]] = []
+    for index, (events, graph_nodes) in enumerate(_paired_sweep(config), start=1):
+        randomized = profile == "stress"
+        plan.append(
+            {
+                "index": index,
+                "events": events,
+                "graph_nodes": graph_nodes,
+                "fixture_seed": (
+                    _fixture_subseed(master_seed, point_index=index)
+                    if randomized
+                    else master_seed
+                ),
+                "fixture_profile": (
+                    STRESS_FIXTURE_PROFILE if randomized else "sequential"
+                ),
+            }
+        )
+    return plan
 
 
 def _independent_gates(
@@ -599,7 +716,7 @@ def _dashboard_provenance(
 
 
 def _dashboard_decision_eligibility(
-    *, config: dict[str, int], provenance: dict[str, Any]
+    *, config: dict[str, Any], provenance: dict[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     protocol = BASELINE._measurement_protocol(config["repeats"])
     eligibility = BASELINE._decision_eligibility(protocol, provenance)
@@ -625,9 +742,10 @@ def _assemble_result(
     optmem: dict[str, Any],
     graphify: dict[str, Any],
     provenance: dict[str, Any],
-    config: dict[str, int],
+    config: dict[str, Any],
     elapsed_seconds: float,
     series: list[dict[str, Any]] | None = None,
+    load_evidence: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     systems = {
         "iris_memory": iris,
@@ -813,6 +931,12 @@ def _assemble_result(
             "ineligibility_reasons": decision_eligibility["reasons"],
         },
         "methodology": {
+            "load_campaign": load_evidence
+            or {
+                "profile": config.get("profile", "standard"),
+                "randomized_fixtures": False,
+                "visual_provisional_points_are_measurements": False,
+            },
             "context_token_proxy": {
                 "formula": "ceil(Unicode code points / 3.5)",
                 "is_model_tokenizer": False,
@@ -947,7 +1071,10 @@ def _assemble_result(
         },
         "limits": [
             "Synthetic fixtures do not prove answer quality on public memory datasets.",
-            "CPU, peak RAM, energy and model/API cost are not yet measured.",
+            (
+                "Campaign-boundary CPU/RSS/I/O snapshots are not per-system "
+                "time series; energy and model/API cost are not measured."
+            ),
             "Storage artifacts carry different responsibilities and are not equivalent.",
             "Iris structural queries currently start from an imported node-link fixture.",
         ],
@@ -962,6 +1089,7 @@ def _query_point_evidence(
         for key in (
             "correct",
             "sample_count",
+            "warmup_runs",
             "observations_ms",
             "median_ms",
             "median_ci95_ms",
@@ -996,6 +1124,7 @@ def _ingest_point_evidence(
                 "query_ready_after_ingest",
                 "all_or_none",
                 "sample_count",
+                "warmup_runs",
                 "observations_ms",
                 "median_ms",
                 "median_ci95_ms",
@@ -1131,6 +1260,16 @@ def _finite_number(value: Any) -> bool:
         and not isinstance(value, bool)
         and math.isfinite(value)
     )
+
+
+def _valid_sha256(value: Any) -> bool:
+    if not isinstance(value, str) or len(value) != 64:
+        return False
+    try:
+        int(value, 16)
+    except ValueError:
+        return False
+    return True
 
 
 def _timing_evidence_errors(
@@ -1303,6 +1442,7 @@ def _series_metric_errors(point: dict[str, Any], *, location: str) -> list[str]:
                         "durable_ack",
                         "query_ready_after_ingest",
                         "sample_count",
+                        "warmup_runs",
                         "observations_ms",
                         "median_ms",
                         "median_ci95_ms",
@@ -1445,7 +1585,7 @@ def _gate_pass_from_evidence(
 
 
 def _measurement_evidence_audit(
-    *, series: list[dict[str, Any]] | None, config: dict[str, int]
+    *, series: list[dict[str, Any]] | None, config: dict[str, Any]
 ) -> dict[str, Any]:
     """Validate that every measured point really satisfies the public protocol."""
 
@@ -1458,7 +1598,7 @@ def _measurement_evidence_audit(
         }
 
     errors: list[str] = []
-    expected_points = _paired_sweep(config)
+    expected_points = _workload_plan(config)
     if len(series) != len(expected_points):
         errors.append("series.length")
     expected_queries = config["repeats"]
@@ -1470,11 +1610,30 @@ def _measurement_evidence_audit(
     for point_index, point in enumerate(series, start=1):
         prefix = f"point_{point_index}"
         if point_index <= len(expected_points):
-            expected_events, expected_graph_nodes = expected_points[point_index - 1]
-            if point.get("events") != expected_events:
+            expected = expected_points[point_index - 1]
+            if point.get("events") != expected["events"]:
                 errors.append(f"{prefix}.events")
-            if point.get("graph_nodes") != expected_graph_nodes:
+            if point.get("graph_nodes") != expected["graph_nodes"]:
                 errors.append(f"{prefix}.graph_nodes")
+            if config.get("profile") == "stress":
+                workload = point.get("workload")
+                if not isinstance(workload, dict):
+                    errors.append(f"{prefix}.workload")
+                else:
+                    for field in ("fixture_seed", "fixture_profile"):
+                        if workload.get(field) != expected[field]:
+                            errors.append(f"{prefix}.workload.{field}")
+                    expected_manifest = BASELINE._fixture_manifest(
+                        expected["events"],
+                        expected["fixture_seed"],
+                        expected["fixture_profile"],
+                    )
+                    if workload.get("event_semantic_sha256") != expected_manifest.get(
+                        "semantic_sha256"
+                    ):
+                        errors.append(f"{prefix}.workload.event_semantic_sha256")
+                    if not _valid_sha256(workload.get("graph_sha256")):
+                        errors.append(f"{prefix}.workload.graph_sha256")
         else:
             errors.append(f"{prefix}.unexpected")
         for task, systems in query_tasks.items():
@@ -1491,6 +1650,10 @@ def _measurement_evidence_audit(
                         require_raw_output=True,
                     )
                 )
+                if config.get("warmups", 0) and evidence.get(
+                    "warmup_runs"
+                ) != config["warmups"]:
+                    errors.append(f"{prefix}.{task}.{system}.warmup_runs")
         for system in ("iris_memory", "optmem"):
             evidence = (
                 point.get("task_evidence", {})
@@ -1551,6 +1714,12 @@ def _measurement_evidence_audit(
         "errors": sorted(set(errors)),
         "expected_query_samples_per_point": expected_queries,
         "expected_ingest_samples_per_point": expected_ingests,
+        "fixture_profile": (
+            STRESS_FIXTURE_PROFILE
+            if config.get("profile") == "stress"
+            else "sequential"
+        ),
+        "warmups_excluded_per_query": config.get("warmups", 0),
         "validated_points": len(series),
     }
 
@@ -1562,6 +1731,7 @@ def _series_point(
     graphify: dict[str, Any],
     events: int,
     graph_nodes: int,
+    workload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Keep qualified chart values and enough raw evidence to audit each point."""
     gates = _independent_gates(iris, optmem, graphify)
@@ -1610,6 +1780,7 @@ def _series_point(
     return {
         "events": events,
         "graph_nodes": graph_nodes,
+        "workload": workload,
         "independent_gates": gates,
         "gate_evidence": _gate_point_evidence(
             gates=gates,
@@ -1726,7 +1897,260 @@ def _series_point(
     }
 
 
+def _empty_provisional_point(workload: dict[str, Any]) -> dict[str, Any]:
+    systems = {name: None for name in SYSTEM_LABELS}
+    return {
+        "events": workload["events"],
+        "graph_nodes": workload["graph_nodes"],
+        "workload": {
+            "fixture_seed": workload["fixture_seed"],
+            "fixture_profile": workload["fixture_profile"],
+        },
+        "provisional": True,
+        "token_efficiency": {
+            "exact_event": dict(systems),
+            "structural_two_hop": dict(systems),
+        },
+        "resource_views": {
+            "exact_latency_ms": dict(systems),
+            "graph_latency_ms": dict(systems),
+            "ingest_items_per_second": dict(systems),
+            "event_storage_bytes_per_item": dict(systems),
+            "artifact_storage_bytes": dict(systems),
+        },
+    }
+
+
+def _set_provisional_metric(
+    point: dict[str, Any], path: tuple[str, str], system: str, value: Any
+) -> None:
+    if system in SYSTEM_LABELS and (value is None or _finite_number(value)):
+        point[path[0]][path[1]][system] = value
+
+
+def _apply_system_to_provisional(
+    point: dict[str, Any], *, system: str, data: dict[str, Any]
+) -> None:
+    if system == "iris_memory":
+        _set_provisional_metric(
+            point,
+            ("token_efficiency", "exact_event"),
+            system,
+            data["exact_retrieval"]["estimated_context_tokens"],
+        )
+        _set_provisional_metric(
+            point,
+            ("token_efficiency", "structural_two_hop"),
+            system,
+            data["graph_two_hop"]["estimated_context_tokens"],
+        )
+        _set_provisional_metric(
+            point,
+            ("resource_views", "graph_latency_ms"),
+            system,
+            data["graph_two_hop"]["median_ms"],
+        )
+        storage = data["storage"]
+        per_item = _event_storage_per_item(system, data)
+        total = storage["bytes"]
+    elif system == "optmem":
+        _set_provisional_metric(
+            point,
+            ("token_efficiency", "exact_event"),
+            system,
+            data["exact_retrieval"]["estimated_context_tokens"],
+        )
+        storage = data["storage"]
+        per_item = _event_storage_per_item(system, data)
+        total = storage["bytes"]
+    elif system == "graphify":
+        _set_provisional_metric(
+            point,
+            ("token_efficiency", "structural_two_hop"),
+            system,
+            data["graph_two_hop"]["estimated_context_tokens"],
+        )
+        _set_provisional_metric(
+            point,
+            ("resource_views", "graph_latency_ms"),
+            system,
+            data["graph_two_hop"]["median_ms"],
+        )
+        per_item = None
+        total = data["storage"]["graph_json_bytes"]
+    else:
+        return
+
+    if system != "graphify":
+        _set_provisional_metric(
+            point,
+            ("resource_views", "exact_latency_ms"),
+            system,
+            data["exact_retrieval"]["median_ms"],
+        )
+        _set_provisional_metric(
+            point,
+            ("resource_views", "ingest_items_per_second"),
+            system,
+            data["event_ingest"]["items_per_second"],
+        )
+    _set_provisional_metric(
+        point,
+        ("resource_views", "event_storage_bytes_per_item"),
+        system,
+        per_item,
+    )
+    _set_provisional_metric(
+        point,
+        ("resource_views", "artifact_storage_bytes"),
+        system,
+        total,
+    )
+
+
 Publish = Callable[[dict[str, Any]], None]
+
+STAGE_LABELS = {
+    "fixture": "PREPARANDO CARGA",
+    "ingest": "MEDINDO INGESTÃO",
+    "exact_retrieval": "MEDINDO RECUPERAÇÃO",
+    "graph_two_hop": "MEDINDO GRAFO",
+    "system_complete": "CONSOLIDANDO SISTEMA",
+    "point_complete": "CONSOLIDANDO PONTO",
+}
+
+
+class _LivePointProgress:
+    """Translate real timing callbacks into non-classifying live evidence."""
+
+    def __init__(
+        self,
+        *,
+        publish: Publish,
+        workload: dict[str, Any],
+        point_total: int,
+    ) -> None:
+        self.publish = publish
+        self.workload = workload
+        self.point_total = point_total
+        self.provisional = _empty_provisional_point(workload)
+        self.observations: dict[tuple[str, str], list[float]] = {}
+        self.observation_count = 0
+
+    def _common(self, *, stage: str, system: str | None) -> dict[str, Any]:
+        return {
+            "point_index": self.workload["index"],
+            "point_total": self.point_total,
+            "events": self.workload["events"],
+            "graph_nodes": self.workload["graph_nodes"],
+            "fixture_seed": self.workload["fixture_seed"],
+            "fixture_profile": self.workload["fixture_profile"],
+            "system": system,
+            "stage": stage,
+            "stage_label": STAGE_LABELS.get(stage, stage.replace("_", " ").upper()),
+        }
+
+    def stage(
+        self,
+        stage: str,
+        *,
+        system: str | None = None,
+        completed: int = 0,
+        total: int = 0,
+        determinate: bool = False,
+    ) -> None:
+        self.publish(
+            {
+                "kind": "progress",
+                **self._common(stage=stage, system=system),
+                "completed": completed,
+                "total": total,
+                "determinate": determinate,
+            }
+        )
+
+    def observe(self, event: dict[str, Any]) -> None:
+        raw_stage = str(event.get("stage", event.get("phase", "measurement")))
+        task = str(event.get("task", ""))
+        stage = task if raw_stage == "query" and task else raw_stage
+        system = str(event.get("system", ""))
+        if system not in SYSTEM_LABELS:
+            return
+        completed = int(event.get("completed", event.get("index", 0)))
+        total = int(event.get("total", 0))
+        raw_duration_ms = event.get("duration_ms")
+        duration_ms = (
+            float(raw_duration_ms) if _finite_number(raw_duration_ms) else None
+        )
+        if duration_ms is None:
+            raw_elapsed_seconds = event.get("elapsed_seconds")
+            elapsed_seconds = (
+                float(raw_elapsed_seconds)
+                if _finite_number(raw_elapsed_seconds)
+                else None
+            )
+            if elapsed_seconds is not None:
+                duration_ms = elapsed_seconds * 1_000
+        if duration_ms is None or duration_ms <= 0:
+            self.stage(
+                stage,
+                system=system,
+                completed=completed,
+                total=total,
+                determinate=total > 0,
+            )
+            return
+
+        values = self.observations.setdefault((stage, system), [])
+        values.append(duration_ms)
+        aggregate = statistics.median(values)
+        metric: str | None = None
+        unit = "ms"
+        display_value = aggregate
+        if stage == "ingest":
+            metric = "ingest_items_per_second"
+            display_value = self.workload["events"] / (aggregate / 1_000)
+            unit = "itens/s"
+        elif stage == "exact_retrieval":
+            metric = "exact_latency_ms"
+        elif stage == "graph_two_hop":
+            metric = "graph_latency_ms"
+
+        if metric is not None:
+            _set_provisional_metric(
+                self.provisional,
+                ("resource_views", metric),
+                system,
+                display_value,
+            )
+        self.observation_count += 1
+        self.publish(
+            {
+                "kind": "observation",
+                **self._common(stage=stage, system=system),
+                "completed": completed or len(values),
+                "total": total,
+                "determinate": total > 0,
+                "value": duration_ms,
+                "aggregate": display_value,
+                "aggregate_method": "median_of_completed_observations",
+                "unit": unit,
+                "sample": json.loads(json.dumps(self.provisional)),
+            }
+        )
+
+    def system_complete(self, system: str, data: dict[str, Any]) -> None:
+        _apply_system_to_provisional(self.provisional, system=system, data=data)
+        self.publish(
+            {
+                "kind": "observation",
+                **self._common(stage="system_complete", system=system),
+                "completed": 1,
+                "total": 1,
+                "determinate": True,
+                "sample": json.loads(json.dumps(self.provisional)),
+            }
+        )
 
 
 def _log(publish: Publish, message: str, *, level: str = "info") -> None:
@@ -1735,7 +2159,7 @@ def _log(publish: Publish, message: str, *, level: str = "info") -> None:
 
 def _run_comparison(
     *,
-    config: dict[str, int],
+    config: dict[str, Any],
     optmem_repo: Path,
     graphify_bin: Path,
     publish: Publish,
@@ -1746,106 +2170,191 @@ def _run_comparison(
         graphify_bin=graphify_bin,
     )
     started = time.perf_counter()
-    sweep = _paired_sweep(config)
-    point_count = len(sweep)
+    deadline = started + config.get("deadline_seconds", 600)
+    resource_start = _resource_snapshot()
+    workload_plan = _workload_plan(config)
+    point_count = len(workload_plan)
     series: list[dict[str, Any]] = []
+    streamed_observations = 0
+
+    def ensure_deadline() -> None:
+        if time.perf_counter() > deadline:
+            raise TimeoutError(
+                f"Benchmark excedeu o deadline de {config['deadline_seconds']} s"
+            )
 
     with tempfile.TemporaryDirectory(prefix="iris-dashboard-") as temporary:
         root = Path(temporary)
         _log(
             publish,
-            f"Varredura real com {point_count} pontos até "
+            f"Campanha {config.get('profile', 'standard')} com {point_count} pontos até "
             f"{config['events']:,} eventos e {config['graph_nodes']:,} nós",
         )
-        for index, (event_count, graph_count) in enumerate(
-            sweep, start=1
-        ):
-            graph_path = root / f"synthetic-graph-{index}.json"
-            BASELINE._make_graph(graph_path, graph_count)
+        for workload in workload_plan:
+            ensure_deadline()
+            index = workload["index"]
+            event_count = workload["events"]
+            graph_count = workload["graph_nodes"]
+            live = _LivePointProgress(
+                publish=publish,
+                workload=workload,
+                point_total=point_count,
+            )
+
+            def on_observation(
+                event: dict[str, Any], live_progress: _LivePointProgress = live
+            ) -> None:
+                ensure_deadline()
+                live_progress.observe(event)
+
+            live.stage("fixture")
             _log(
                 publish,
                 f"[PONTO {index}/{point_count}] {event_count:,} eventos · "
-                f"{graph_count:,} nós",
+                f"{graph_count:,} nós · seed {workload['fixture_seed']}",
                 level="notice",
             )
+            with tempfile.TemporaryDirectory(
+                prefix=f"point-{index:02d}-", dir=root
+            ) as point_temporary:
+                point_root = Path(point_temporary)
+                graph_path = point_root / "synthetic-graph.json"
+                BASELINE._make_graph(
+                    graph_path,
+                    graph_count,
+                    fixture_seed=workload["fixture_seed"],
+                    fixture_profile=workload["fixture_profile"],
+                )
+                live.stage("fixture", completed=1, total=1, determinate=True)
 
-            publish(
-                {"kind": "phase", "system": "iris_memory", "status": "running"}
-            )
-            _log(publish, "[INGESTÃO] amostras alternadas em stores novos")
-            ingest_samples, _ingest_orders = BASELINE._measure_ingest_trials(
-                root / f"ingest-trials-{index}",
-                event_count=event_count,
-                repeats=max(3, config["repeats"]),
-                optmem_repo=optmem_repo,
-            )
-            _log(publish, "[IRIS] ingestão, verdade temporal e consulta")
-            iris = BASELINE._iris_results(
-                root / f"iris-{index}",
-                graph_path,
-                event_count=event_count,
-                repeats=config["repeats"],
-                ingest_seconds_samples=ingest_samples["iris_memory"],
-            )
-            publish({"kind": "system", "system": "iris_memory", "data": iris})
-            _log(
-                publish,
-                "[IRIS] ponto medido — "
-                f"{iris['exact_retrieval']['median_ms']:.1f} ms · "
-                f"{iris['graph_two_hop']['estimated_context_tokens']} tokens",
-                level="success",
-            )
+                publish(
+                    {"kind": "phase", "system": "iris_memory", "status": "running"}
+                )
+                _log(publish, "[INGESTÃO] stores novos, ordem alternada e seeds derivados")
+                ingest_samples, _ingest_orders = BASELINE._measure_ingest_trials(
+                    point_root / "ingest-trials",
+                    event_count=event_count,
+                    repeats=max(3, config["repeats"]),
+                    optmem_repo=optmem_repo,
+                    fixture_seed=workload["fixture_seed"],
+                    fixture_profile=workload["fixture_profile"],
+                    warmups=config.get("warmups", 0),
+                    progress=on_observation,
+                )
 
-            publish({"kind": "phase", "system": "optmem", "status": "running"})
-            _log(publish, "[OPTMEM] importação e recuperação exata")
-            optmem = BASELINE._optmem_results(
-                optmem_repo,
-                root / f"optmem-{index}",
-                event_count=event_count,
-                repeats=config["repeats"],
-                ingest_seconds_samples=ingest_samples["optmem"],
-            )
-            publish({"kind": "system", "system": "optmem", "data": optmem})
-            _log(
-                publish,
-                "[OPTMEM] ponto medido — "
-                f"{optmem['exact_retrieval']['median_ms']:.1f} ms · "
-                f"{optmem['exact_retrieval']['estimated_context_tokens']} tokens",
-                level="success",
-            )
+                _log(publish, "[IRIS] ingestão, verdade temporal e consultas")
+                iris = BASELINE._iris_results(
+                    point_root / "iris",
+                    graph_path,
+                    event_count=event_count,
+                    repeats=config["repeats"],
+                    ingest_seconds_samples=ingest_samples["iris_memory"],
+                    fixture_seed=workload["fixture_seed"],
+                    fixture_profile=workload["fixture_profile"],
+                    warmups=config.get("warmups", 0),
+                    progress=on_observation,
+                )
+                publish({"kind": "system", "system": "iris_memory", "data": iris})
+                live.system_complete("iris_memory", iris)
+                _log(
+                    publish,
+                    "[IRIS] ponto medido — "
+                    f"{iris['exact_retrieval']['median_ms']:.1f} ms · "
+                    f"{iris['graph_two_hop']['estimated_context_tokens']} tokens",
+                    level="success",
+                )
 
-            publish({"kind": "phase", "system": "graphify", "status": "running"})
-            _log(publish, "[GRAPHIFY] carga do grafo e travessia em dois saltos")
-            graphify = BASELINE._graphify_results(
-                graphify_bin,
-                graph_path,
-                repeats=config["repeats"],
-            )
-            publish({"kind": "system", "system": "graphify", "data": graphify})
-            _log(
-                publish,
-                "[GRAPHIFY] ponto medido — "
-                f"{graphify['graph_two_hop']['median_ms']:.1f} ms · "
-                f"{graphify['graph_two_hop']['estimated_context_tokens']} tokens",
-                level="success",
-            )
+                publish({"kind": "phase", "system": "optmem", "status": "running"})
+                _log(publish, "[OPTMEM] importação e recuperação exata")
+                optmem = BASELINE._optmem_results(
+                    optmem_repo,
+                    point_root / "optmem",
+                    event_count=event_count,
+                    repeats=config["repeats"],
+                    ingest_seconds_samples=ingest_samples["optmem"],
+                    fixture_seed=workload["fixture_seed"],
+                    fixture_profile=workload["fixture_profile"],
+                    warmups=config.get("warmups", 0),
+                    progress=on_observation,
+                )
+                publish({"kind": "system", "system": "optmem", "data": optmem})
+                live.system_complete("optmem", optmem)
+                _log(
+                    publish,
+                    "[OPTMEM] ponto medido — "
+                    f"{optmem['exact_retrieval']['median_ms']:.1f} ms · "
+                    f"{optmem['exact_retrieval']['estimated_context_tokens']} tokens",
+                    level="success",
+                )
 
-            point = _series_point(
-                iris=iris,
-                optmem=optmem,
-                graphify=graphify,
-                events=event_count,
-                graph_nodes=graph_count,
-            )
-            series.append(point)
-            publish(
-                {
-                    "kind": "sample",
-                    "index": index,
-                    "total": point_count,
-                    "sample": point,
+                publish({"kind": "phase", "system": "graphify", "status": "running"})
+                _log(publish, "[GRAPHIFY] travessia em grafo aleatorizado")
+                graphify = BASELINE._graphify_results(
+                    graphify_bin,
+                    graph_path,
+                    repeats=config["repeats"],
+                    warmups=config.get("warmups", 0),
+                    progress=on_observation,
+                    fixture_seed=workload["fixture_seed"],
+                    fixture_profile=workload["fixture_profile"],
+                )
+                publish({"kind": "system", "system": "graphify", "data": graphify})
+                live.system_complete("graphify", graphify)
+                _log(
+                    publish,
+                    "[GRAPHIFY] ponto medido — "
+                    f"{graphify['graph_two_hop']['median_ms']:.1f} ms · "
+                    f"{graphify['graph_two_hop']['estimated_context_tokens']} tokens",
+                    level="success",
+                )
+
+                live.stage("point_complete", completed=1, total=1, determinate=True)
+                event_digests = {
+                    iris.get("fixture", {}).get("semantic_sha256"),
+                    optmem.get("fixture", {}).get("semantic_sha256"),
                 }
-            )
+                graph_digests = {
+                    iris.get("fixture", {}).get("graph_sha256"),
+                    graphify.get("fixture", {}).get("graph_sha256"),
+                }
+                if len(event_digests) != 1 or not all(
+                    isinstance(digest, str) and len(digest) == 64
+                    for digest in event_digests
+                ):
+                    raise RuntimeError(
+                        "Iris e OptMem não receberam o mesmo workload semântico"
+                    )
+                if len(graph_digests) != 1 or not all(
+                    isinstance(digest, str) and len(digest) == 64
+                    for digest in graph_digests
+                ):
+                    raise RuntimeError(
+                        "Iris e Graphify não receberam o mesmo grafo canônico"
+                    )
+                workload_evidence = {
+                    "fixture_seed": workload["fixture_seed"],
+                    "fixture_profile": workload["fixture_profile"],
+                    "event_semantic_sha256": next(iter(event_digests)),
+                    "graph_sha256": next(iter(graph_digests)),
+                }
+                point = _series_point(
+                    iris=iris,
+                    optmem=optmem,
+                    graphify=graphify,
+                    events=event_count,
+                    graph_nodes=graph_count,
+                    workload=workload_evidence,
+                )
+                series.append(point)
+                streamed_observations += live.observation_count
+                publish(
+                    {
+                        "kind": "sample",
+                        "index": index,
+                        "total": point_count,
+                        "sample": point,
+                    }
+                )
 
         for system in SYSTEM_LABELS:
             publish({"kind": "phase", "system": system, "status": "complete"})
@@ -1862,6 +2371,43 @@ def _run_comparison(
         external_start=external_start,
         external_end=external_end,
     )
+    provenance["fixture"] = {
+        "schema": "iris-heavy-v1" if config.get("profile") == "stress" else "iris-standard-v1",
+        "profile": config.get("profile", "standard"),
+        "master_seed": config.get("fixture_seed", 0),
+        "point_seeds": [point["fixture_seed"] for point in workload_plan],
+        "fixture_profile": (
+            STRESS_FIXTURE_PROFILE
+            if config.get("profile") == "stress"
+            else "sequential"
+        ),
+        "randomness_used": config.get("profile") == "stress",
+        "deterministic_from_seed": True,
+    }
+    resource_end = _resource_snapshot()
+    load_evidence = {
+        "schema": "iris-heavy-v1",
+        "profile": config.get("profile", "standard"),
+        "randomized_fixtures": config.get("profile") == "stress",
+        "master_seed": config.get("fixture_seed", 0),
+        "point_seeds": [point["fixture_seed"] for point in workload_plan],
+        "warmups_per_query_excluded": config.get("warmups", 0),
+        "timed_query_repeats_per_point": config["repeats"],
+        "fresh_ingest_trials_per_system_per_point": max(3, config["repeats"]),
+        "streamed_real_observations": streamed_observations,
+        "deadline_seconds": config.get("deadline_seconds"),
+        "resource_start": resource_start,
+        "resource_end": resource_end,
+        "visual_provisional_points_are_measurements": False,
+        "final_series_contains_only_completed_points": True,
+        "randomized_dimensions": [
+            "unicode",
+            "scope",
+            "payload_length",
+            "duplicates",
+            "graph_topology",
+        ],
+    }
     result = _assemble_result(
         iris=iris,
         optmem=optmem,
@@ -1870,6 +2416,7 @@ def _run_comparison(
         config=config,
         elapsed_seconds=time.perf_counter() - started,
         series=series,
+        load_evidence=load_evidence,
     )
     _log(publish, result["independent_readiness"]["decision"]["headline"], level="notice")
     return result
@@ -2299,6 +2846,7 @@ class DashboardRuntime:
         self.server_started_at = _utc_now()
         self._lock = threading.Lock()
         self._subscribers: set[queue.Queue[dict[str, Any]]] = set()
+        self._sequence = 0
         self._state: dict[str, Any] = {
             "status": "idle",
             "run_id": None,
@@ -2306,15 +2854,13 @@ class DashboardRuntime:
             "phase": None,
             "systems": {},
             "series": [],
-            "point_total": 5,
+            "point_total": STRESS_PROFILE["samples"],
+            "progress": None,
+            "provisional": None,
+            "last_seq": 0,
             "result": None,
             "error": None,
-            "defaults": {
-                "events": 1_000,
-                "graph_nodes": 1_000,
-                "repeats": 7,
-                "samples": 5,
-            },
+            "defaults": {"profile": "stress", **STRESS_PROFILE},
         }
 
     def snapshot(self) -> dict[str, Any]:
@@ -2322,11 +2868,22 @@ class DashboardRuntime:
             return json.loads(json.dumps(self._state))
 
     def subscribe(self) -> queue.Queue[dict[str, Any]]:
-        channel: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=256)
+        # The bounded protocol emits at most a few thousand local events.  An
+        # unbounded channel is preferable here to silently deleting a measured
+        # point or terminal state for a temporarily slow browser.
+        channel: queue.Queue[dict[str, Any]] = queue.Queue()
         with self._lock:
             self._subscribers.add(channel)
             snapshot = json.loads(json.dumps(self._state))
-        channel.put_nowait({"kind": "snapshot", "state": snapshot, "timestamp": _utc_now()})
+        channel.put_nowait(
+            {
+                "kind": "snapshot",
+                "state": snapshot,
+                "timestamp": _utc_now(),
+                "run_id": snapshot.get("run_id"),
+                "seq": snapshot.get("last_seq", 0),
+            }
+        )
         return channel
 
     def unsubscribe(self, channel: queue.Queue[dict[str, Any]]) -> None:
@@ -2335,11 +2892,14 @@ class DashboardRuntime:
 
     def publish(self, event: dict[str, Any]) -> None:
         with self._lock:
+            self._sequence += 1
             enriched = {
                 "timestamp": _utc_now(),
                 "run_id": self._state.get("run_id"),
+                "seq": self._sequence,
                 **event,
             }
+            self._state["last_seq"] = self._sequence
             kind = event.get("kind")
             if kind == "phase":
                 self._state["phase"] = {
@@ -2348,33 +2908,65 @@ class DashboardRuntime:
                 }
             elif kind == "system":
                 self._state["systems"][event["system"]] = event["data"]
+            elif kind in {"progress", "observation"}:
+                self._state["progress"] = {
+                    key: event.get(key)
+                    for key in (
+                        "point_index",
+                        "point_total",
+                        "events",
+                        "graph_nodes",
+                        "system",
+                        "stage",
+                        "stage_label",
+                        "completed",
+                        "total",
+                        "determinate",
+                    )
+                }
+                if kind == "observation" and isinstance(event.get("sample"), dict):
+                    self._state["provisional"] = event["sample"]
             elif kind == "sample":
-                self._state["series"].append(event["sample"])
+                sample_index = event["index"]
+                series = self._state["series"]
+                if sample_index == len(series) + 1:
+                    series.append(event["sample"])
+                elif 1 <= sample_index <= len(series):
+                    series[sample_index - 1] = event["sample"]
                 self._state["point_total"] = event["total"]
+                self._state["provisional"] = None
             elif kind == "complete":
                 self._state.update(
                     status="complete",
                     phase=None,
+                    progress=None,
+                    provisional=None,
                     point_total=len(event["result"].get("benchmark_series", ())),
                     result=event["result"],
                     error=None,
                 )
-            elif kind == "error":
-                self._state.update(status="error", phase=None, error=event["message"])
+            elif kind in {"error", "timed_out"}:
+                self._state.update(
+                    status=kind,
+                    phase=None,
+                    progress=None,
+                    provisional=None,
+                    error=event["message"],
+                )
             subscribers = tuple(self._subscribers)
 
         for channel in subscribers:
-            try:
-                channel.put_nowait(enriched)
-            except queue.Full:
-                try:
-                    channel.get_nowait()
-                    channel.put_nowait(enriched)
-                except (queue.Empty, queue.Full):
-                    pass
+            channel.put_nowait(enriched)
 
     def start(self, raw_config: dict[str, Any]) -> str:
         config = _validate_config(raw_config)
+        preflight = _resource_snapshot()
+        if config["profile"] == "stress":
+            if preflight["temporary_disk_free_bytes"] < 2 * 1024**3:
+                raise ValueError("stress profile requires at least 2 GiB of free disk")
+            available_memory = preflight["available_memory_bytes"]
+            if available_memory is not None and available_memory < 1024**3:
+                raise ValueError("stress profile requires at least 1 GiB of available RAM")
         with self._lock:
             if self._state["status"] == "running":
                 raise RuntimeError("a benchmark run is already active")
@@ -2387,10 +2979,13 @@ class DashboardRuntime:
                 "phase": None,
                 "systems": {},
                 "series": [],
-                "point_total": config["samples"],
+                "point_total": len(_workload_plan(config)),
+                "progress": None,
+                "provisional": None,
                 "result": None,
                 "error": None,
                 "config": config,
+                "preflight": preflight,
             }
 
         self.publish(
@@ -2409,7 +3004,7 @@ class DashboardRuntime:
         thread.start()
         return run_id
 
-    def _execute(self, *, run_id: str, config: dict[str, int]) -> None:
+    def _execute(self, *, run_id: str, config: dict[str, Any]) -> None:
         try:
             result = _run_comparison(
                 config=config,
@@ -2417,6 +3012,9 @@ class DashboardRuntime:
                 graphify_bin=self.graphify_bin,
                 publish=self.publish,
             )
+        except TimeoutError as exc:  # pragma: no cover - exercised through HTTP/E2E
+            self.publish({"kind": "timed_out", "message": str(exc)})
+            return
         except Exception as exc:  # pragma: no cover - exercised through HTTP/E2E
             traceback.print_exc()
             self.publish(
@@ -2566,9 +3164,10 @@ def _handler(runtime: DashboardRuntime) -> type[BaseHTTPRequestHandler]:
             try:
                 while True:
                     try:
-                        event = channel.get(timeout=15)
+                        event = channel.get(timeout=5)
                         data = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
-                        packet = f"data: {data}\n\n".encode()
+                        sequence = event.get("seq", "")
+                        packet = f"id: {sequence}\ndata: {data}\n\n".encode()
                     except queue.Empty:
                         packet = b": heartbeat\n\n"
                     self.wfile.write(packet)

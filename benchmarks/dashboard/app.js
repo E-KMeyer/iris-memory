@@ -41,6 +41,11 @@ const ui = {
   targetButtons: [...document.querySelectorAll("[data-target]")],
   progress: document.querySelector("#run-progress"),
   progressLabel: document.querySelector("#run-progress-label"),
+  measurementStrip: document.querySelector(".measurement-strip"),
+  stageSystem: document.querySelector("#run-stage-system"),
+  stageLabel: document.querySelector("#run-stage-label"),
+  stageDetail: document.querySelector("#run-stage-detail"),
+  stageProgress: document.querySelector("#run-stage-progress"),
   protocolLabel: document.querySelector("#protocol-label"),
   protocolRepeats: document.querySelector("#protocol-repeats"),
   targetResult: document.querySelector(".target-result"),
@@ -86,7 +91,17 @@ const state = {
   metricSwapTimer: null,
   panelMode: "live",
   reportBusy: false,
+  runId: null,
+  lastSeq: 0,
+  startPending: false,
+  progress: null,
+  provisional: null,
+  connectionState: "connecting",
+  reconcileInFlight: null,
 };
+
+let renderFrame = null;
+let chartRenderPending = false;
 
 function getPath(value, path) {
   return path.reduce((current, key) => current?.[key], value);
@@ -94,6 +109,64 @@ function getPath(value, path) {
 
 function getSeries() {
   return state.result?.benchmark_series ?? state.series ?? [];
+}
+
+function finiteInteger(value) {
+  return Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+function normalizeProgress(value) {
+  if (!value || typeof value !== "object") return null;
+  return {
+    point_index: finiteInteger(value.point_index),
+    point_total: finiteInteger(value.point_total),
+    events: finiteInteger(value.events),
+    graph_nodes: finiteInteger(value.graph_nodes),
+    system: typeof value.system === "string" ? value.system : null,
+    stage: typeof value.stage === "string" ? value.stage : null,
+    stage_label: typeof value.stage_label === "string" ? value.stage_label : null,
+    completed: finiteInteger(value.completed),
+    total: finiteInteger(value.total),
+    determinate: value.determinate === true,
+  };
+}
+
+function normalizeProvisional(value) {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value.sample && typeof value.sample === "object"
+    ? value.sample
+    : value.token_efficiency || value.resource_views
+      ? value
+      : null;
+  const sample = candidate ? {
+    ...candidate,
+    events: finiteInteger(candidate.events) ?? finiteInteger(value.events),
+    graph_nodes: finiteInteger(candidate.graph_nodes) ?? finiteInteger(value.graph_nodes),
+  } : null;
+  return {
+    ...normalizeProgress(value),
+    sample,
+  };
+}
+
+function provisionalSample() {
+  if (state.status !== "running" || !state.provisional?.sample) return null;
+  const sample = state.provisional.sample;
+  if (!Number.isInteger(sample.events) && !Number.isInteger(sample.graph_nodes)) return null;
+  return { ...sample, __provisional: true };
+}
+
+function getChartSeries(spec = null) {
+  const authoritative = getSeries();
+  const provisional = provisionalSample();
+  if (!provisional) return authoritative;
+  if (spec && !spec.dualScale && !Number.isFinite(provisional[spec.xKey])) return authoritative;
+  if (spec?.dualScale && (!Number.isFinite(provisional.events) || !Number.isFinite(provisional.graph_nodes))) return authoritative;
+  const last = authoritative.at(-1);
+  if (last && last.events === provisional.events && last.graph_nodes === provisional.graph_nodes) {
+    return authoritative;
+  }
+  return [...authoritative, provisional];
 }
 
 function decisionEligible() {
@@ -219,7 +292,9 @@ function rankValues(spec) {
 }
 
 function renderLineChart(spec, container, { large = false } = {}) {
-  const series = getSeries();
+  const authoritative = getSeries();
+  const series = getChartSeries(spec);
+  const preview = series.length > authoritative.length ? series.at(-1) : null;
   const width = large ? 1040 : 500;
   const height = large ? 450 : 228;
   const plot = large
@@ -243,13 +318,13 @@ function renderLineChart(spec, container, { large = false } = {}) {
     class: `chart-svg${large ? " chart-svg-large" : ""}`,
     viewBox: `0 0 ${width} ${height}`,
     role: "img",
-    "aria-label": `${container.getAttribute("aria-label")}; ${series.length} pontos medidos; eixo ${spec.xLabel}`,
+    "aria-label": `${container.getAttribute("aria-label")}; ${authoritative.length} pontos consolidados${preview ? "; um ponto provisório" : ""}; eixo ${spec.xLabel}`,
   });
 
   const latest = series.at(-1);
   const description = svgElement("desc");
   description.textContent = latest
-    ? `Escalas: ${series.map((sample) => scaleText(sample, spec, { accessible: true })).join("; ")}. ${SYSTEMS.map((system) => `${LABELS[system]} ${metricText(getPath(latest, spec.path)?.[system], spec)}`).join("; ")}`
+    ? `Escalas: ${series.map((sample) => `${scaleText(sample, spec, { accessible: true })}${sample.__provisional ? " provisório" : " consolidado"}`).join("; ")}. ${SYSTEMS.map((system) => `${LABELS[system]} ${metricText(getPath(latest, spec.path)?.[system], spec)}`).join("; ")}`
     : "Nenhuma medição disponível.";
   svg.append(description);
 
@@ -316,7 +391,7 @@ function renderLineChart(spec, container, { large = false } = {}) {
 
   const segmentsBySystem = Object.fromEntries(SYSTEMS.map((system) => [
     system,
-    measuredSegments(series, spec, system, xFor, yFor),
+    measuredSegments(authoritative, spec, system, xFor, yFor),
   ]));
 
   for (const [segmentIndex, targetPoints] of segmentsBySystem[state.target].entries()) {
@@ -360,6 +435,47 @@ function renderLineChart(spec, container, { large = false } = {}) {
     }
   }
 
+  if (preview) {
+    const previewIndex = series.length - 1;
+    for (const system of SYSTEMS) {
+      const value = getPath(preview, spec.path)?.[system];
+      if (!Number.isFinite(value)) continue;
+      const point = { x: xFor(previewIndex), y: yFor(value), value };
+      let previous = null;
+      for (let index = authoritative.length - 1; index >= 0; index -= 1) {
+        const priorValue = getPath(authoritative[index], spec.path)?.[system];
+        if (Number.isFinite(priorValue)) {
+          previous = { x: xFor(index), y: yFor(priorValue), value: priorValue };
+          break;
+        }
+      }
+      if (previous && point.x > previous.x) {
+        const path = svgElement("path", {
+          d: smoothPath([previous, point]),
+          class: `chart-line chart-line-provisional${system === state.target ? " is-target" : ""}`,
+          "data-system": system,
+          "data-provisional": "true",
+          "data-interpolation": "visual-only-between-observed-endpoints-no-extrapolation",
+        });
+        path.style.setProperty("--system-color", COLORS[system]);
+        svg.append(path);
+      }
+      const circle = svgElement("circle", {
+        cx: point.x,
+        cy: point.y,
+        r: large ? 5 : 3.5,
+        class: `chart-point chart-point-provisional${system === state.target ? " is-target" : ""}`,
+        "data-system": system,
+        "data-provisional": "true",
+      });
+      circle.style.setProperty("--system-color", COLORS[system]);
+      const title = svgElement("title");
+      title.textContent = `${LABELS[system]}: ${metricText(point.value, spec)} · provisório`;
+      circle.append(title);
+      svg.append(circle);
+    }
+  }
+
   if (series.length) {
     svg.append(svgElement("line", {
       x1: xFor(series.length - 1), y1: plot.top, x2: xFor(series.length - 1), y2: plot.bottom,
@@ -367,21 +483,109 @@ function renderLineChart(spec, container, { large = false } = {}) {
     }));
   } else {
     const empty = svgElement("text", { x: width / 2, y: height / 2, class: "chart-empty", "text-anchor": "middle" });
-    empty.textContent = "SEM DADOS";
+    empty.textContent = state.status === "running" ? "AGUARDANDO 1ª MEDIÇÃO" : "SEM DADOS";
     svg.append(empty);
   }
 
   const values = document.createElement("div");
   values.className = "chart-values";
   for (const system of SYSTEMS) {
-    const value = latest ? getPath(latest, spec.path)?.[system] : null;
+    const previewValue = preview ? getPath(preview, spec.path)?.[system] : null;
+    const consolidatedValue = authoritative.length ? getPath(authoritative.at(-1), spec.path)?.[system] : null;
+    const isProvisional = Number.isFinite(previewValue);
+    const value = isProvisional ? previewValue : consolidatedValue;
     const item = document.createElement("span");
     item.dataset.system = system;
     item.dataset.target = String(system === state.target);
+    item.dataset.provisional = String(isProvisional);
     item.innerHTML = `<i aria-hidden="true"></i><b>${LABELS[system]}</b><output>${metricText(value, spec)}</output>`;
+    if (isProvisional) item.querySelector("output").setAttribute("aria-label", `${metricText(value, spec)} provisório`);
     values.append(item);
   }
-  container.replaceChildren(svg, values);
+  const loading = document.createElement("div");
+  loading.className = "chart-loading";
+  loading.hidden = state.status !== "running";
+  loading.setAttribute("aria-hidden", "true");
+  loading.innerHTML = `<i></i><span>${preview ? "ATUALIZANDO" : "CARREGANDO"}</span>`;
+  container.setAttribute("aria-busy", String(state.status === "running"));
+  container.replaceChildren(svg, values, loading);
+}
+
+function stageFallback(value) {
+  if (!value) return "Medindo carga";
+  return value.replaceAll("_", " ").replace(/\b\p{L}/gu, (letter) => letter.toUpperCase());
+}
+
+function renderStage() {
+  const progress = state.progress;
+  const running = state.status === "running";
+  let system = "AGUARDANDO";
+  let label = "Pronto para iniciar";
+  let detail = "—";
+  let trackState = "idle";
+  let fraction = 0;
+  let valueText = "Aguardando início";
+
+  if (state.connectionState === "reconciling" && running) {
+    system = "STREAM";
+    label = "Reconcilando medições";
+    detail = "DADOS PRESERVADOS";
+    trackState = "indeterminate";
+    valueText = "Reconciliação em andamento";
+  } else if (running) {
+    system = progress?.system && LABELS[progress.system]
+      ? LABELS[progress.system].toUpperCase()
+      : "PREPARANDO";
+    label = progress?.stage_label ?? stageFallback(progress?.stage);
+    const pointIndex = progress?.point_index ?? Math.min(state.series.length + 1, state.totalPoints);
+    const pointTotal = progress?.point_total ?? state.totalPoints;
+    const pointText = pointTotal > 0 ? `PONTO ${pointIndex}/${pointTotal}` : "PONTO —";
+    const unitText = progress?.total > 0 && progress?.completed !== null
+      ? `${Math.min(progress.completed, progress.total)}/${progress.total}`
+      : null;
+    detail = unitText ? `${pointText} · ${unitText}` : pointText;
+    if (progress?.determinate && progress.total > 0 && progress.completed !== null) {
+      fraction = Math.min(1, progress.completed / progress.total);
+      trackState = "determinate";
+      valueText = `${Math.round(fraction * 100)}% da etapa atual`;
+    } else {
+      trackState = "indeterminate";
+      valueText = `${label}; progresso indeterminado`;
+    }
+  } else if (state.status === "complete") {
+    system = "CONCLUÍDO";
+    label = "Medições consolidadas";
+    detail = `${state.series.length}/${state.totalPoints} PONTOS`;
+    trackState = "complete";
+    fraction = 1;
+    valueText = "Etapa concluída";
+  } else if (state.status === "timed_out") {
+    system = "INTERROMPIDO";
+    label = "Tempo limite atingido";
+    detail = `${state.series.length}/${state.totalPoints} PONTOS`;
+    trackState = "error";
+    valueText = "Execução interrompida por tempo limite";
+  } else if (state.status === "error") {
+    system = "FALHA";
+    label = "Medição interrompida";
+    detail = `${state.series.length}/${state.totalPoints} PONTOS`;
+    trackState = "error";
+    valueText = "Execução interrompida";
+  }
+
+  ui.stageSystem.textContent = system;
+  ui.stageLabel.textContent = label;
+  ui.stageDetail.textContent = detail;
+  ui.stageProgress.dataset.state = trackState;
+  ui.stageProgress.style.setProperty("--stage-progress", String(fraction));
+  ui.stageProgress.setAttribute("aria-valuetext", valueText);
+  if (trackState === "determinate" || trackState === "complete") {
+    ui.stageProgress.setAttribute("aria-valuemax", "100");
+    ui.stageProgress.setAttribute("aria-valuenow", String(Math.round(fraction * 100)));
+  } else {
+    ui.stageProgress.removeAttribute("aria-valuemax");
+    ui.stageProgress.removeAttribute("aria-valuenow");
+  }
 }
 
 function renderProgress() {
@@ -394,6 +598,8 @@ function renderProgress() {
   }
   const series = getSeries();
   const count = Math.min(maximum, series.length);
+  const dense = maximum > 8;
+  ui.progress.dataset.dense = String(dense);
   ui.progress.style.gridTemplateColumns = `repeat(${maximum}, minmax(0, 1fr))`;
   ui.progress.setAttribute("aria-valuemax", String(maximum));
   ui.progress.setAttribute("aria-valuenow", String(count));
@@ -402,8 +608,11 @@ function renderProgress() {
     step.hidden = index >= maximum;
     step.dataset.state = index < count ? "complete" : state.status === "running" && index === count ? "active" : "waiting";
     const measured = series[index];
-    step.querySelector("b").textContent = measured ? compactNumber(measured.events) : "—";
+    const label = step.querySelector("b");
+    label.textContent = measured && Number.isFinite(measured.events) ? compactNumber(measured.events) : "—";
+    label.hidden = dense && ![0, Math.max(0, count - 1), count, maximum - 1].includes(index);
   }
+  renderStage();
 }
 
 function renderProtocol() {
@@ -484,13 +693,17 @@ function renderAnalysis() {
   renderTargets(spec);
 }
 
-function render() {
+function render({ charts: drawCharts = true } = {}) {
   const completed = state.status === "complete";
+  const running = state.status === "running";
   const visiblePanel = completed ? state.panelMode : "live";
   document.body.dataset.runState = state.status;
   document.body.dataset.panel = visiblePanel;
+  ui.connection.dataset.state = state.connectionState;
   ui.livePanel.setAttribute("aria-hidden", String(visiblePanel !== "live"));
+  ui.livePanel.setAttribute("aria-busy", String(running));
   ui.reviewPanel.setAttribute("aria-hidden", String(visiblePanel !== "review"));
+  ui.measurementStrip.setAttribute("aria-busy", String(running));
   ui.showReviewButton.hidden = !completed;
   for (const button of ui.reportButtons) {
     button.hidden = !completed;
@@ -499,15 +712,29 @@ function render() {
   }
   ui.liveModeLabel.textContent = completed ? "RESULTADO EM GRADE" : "MEDIÇÕES AO VIVO";
   ui.liveTitle.textContent = completed ? "Todos os sinais gravados" : "Todos os sinais";
-  ui.button.disabled = state.status === "running";
-  ui.buttonLabel.textContent = state.status === "running" ? "Executando" : "Start";
+  ui.button.disabled = running;
+  ui.button.setAttribute("aria-busy", String(running));
+  ui.buttonLabel.textContent = running ? "Carregando" : "Start";
   ui.status.textContent = state.latestMessage;
 
   renderProgress();
   renderProtocol();
   renderReadiness();
-  for (const spec of charts) renderLineChart(spec, document.querySelector(`#${spec.id}`));
-  renderAnalysis();
+  if (drawCharts) {
+    for (const spec of charts) renderLineChart(spec, document.querySelector(`#${spec.id}`));
+    renderAnalysis();
+  }
+}
+
+function scheduleRender({ charts: drawCharts = false } = {}) {
+  chartRenderPending ||= drawCharts;
+  if (renderFrame !== null) return;
+  renderFrame = requestAnimationFrame(() => {
+    const renderCharts = chartRenderPending;
+    renderFrame = null;
+    chartRenderPending = false;
+    render({ charts: renderCharts });
+  });
 }
 
 function completionMessage(result) {
@@ -516,7 +743,8 @@ function completionMessage(result) {
   return "Concluído";
 }
 
-function resetForRun(config = null) {
+function resetForRun(config = null, runId = undefined) {
+  const knownRun = typeof runId === "string";
   state.status = "running";
   state.panelMode = "live";
   state.reportBusy = false;
@@ -525,56 +753,158 @@ function resetForRun(config = null) {
   state.result = null;
   state.config = config;
   state.totalPoints = config?.samples ?? 5;
-  state.latestMessage = `Executando · 0/${state.totalPoints}`;
+  state.runId = knownRun ? runId : null;
+  state.lastSeq = 0;
+  state.startPending = !knownRun;
+  state.progress = null;
+  state.provisional = null;
+  state.latestMessage = `Carregando · 0/${state.totalPoints}`;
   render();
 }
 
 function applySnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== "object") return;
+  const snapshotRunId = typeof snapshot.run_id === "string" ? snapshot.run_id : null;
+  const snapshotSeq = finiteInteger(snapshot.last_seq) ?? 0;
+  if (state.startPending && snapshot.status !== "running") return;
+  if (state.startPending && state.runId && snapshotRunId !== state.runId) return;
+  if (state.runId && !snapshotRunId && state.status === "running") return;
+  if (state.runId && snapshotRunId && snapshotRunId !== state.runId && state.status === "running" && snapshot.status !== "running") return;
+  if (snapshotRunId === state.runId && state.lastSeq > 0 && snapshotSeq < state.lastSeq) return;
+  if (snapshotRunId === state.runId && state.lastSeq > 0 && snapshotSeq === state.lastSeq) {
+    state.connectionState = "connected";
+    scheduleRender();
+    return;
+  }
   const wasComplete = state.status === "complete";
   state.status = snapshot.status ?? "idle";
+  state.runId = snapshotRunId;
+  state.lastSeq = snapshotSeq;
+  state.startPending = false;
   state.startedAt = snapshot.started_at ? new Date(snapshot.started_at) : null;
-  state.series = snapshot.series ?? snapshot.result?.benchmark_series ?? [];
+  state.series = Array.isArray(snapshot.series)
+    ? snapshot.series
+    : snapshot.result?.benchmark_series ?? [];
   state.result = snapshot.result ?? null;
   state.config = snapshot.config ?? snapshot.result?.config ?? null;
+  state.progress = normalizeProgress(snapshot.progress);
+  state.provisional = normalizeProvisional(snapshot.provisional);
   state.totalPoints = snapshot.point_total ?? snapshot.result?.benchmark_series?.length ?? snapshot.config?.samples ?? 5;
+  state.connectionState = "connected";
   if (state.status === "complete") {
     if (!wasComplete) state.panelMode = "review";
     state.latestMessage = completionMessage(snapshot.result);
   }
-  else if (state.status === "running") state.latestMessage = `Executando · ${state.series.length}/${state.totalPoints}`;
+  else if (state.status === "running") state.latestMessage = `Carregando · ${state.series.length}/${state.totalPoints}`;
+  else if (state.status === "timed_out") state.latestMessage = snapshot.error ?? "Tempo limite atingido";
   else if (state.status === "error") state.latestMessage = snapshot.error ?? "Falha";
   else state.latestMessage = "Pronto";
-  render();
+  scheduleRender({ charts: true });
+}
+
+function eventSequence(event) {
+  const value = finiteInteger(event?.seq);
+  return value && value > 0 ? value : null;
+}
+
+function acceptEvent(event) {
+  const runId = typeof event.run_id === "string" ? event.run_id : null;
+  const sequence = eventSequence(event);
+  if (event.kind === "started" && runId && (runId !== state.runId || state.startPending)) {
+    resetForRun(event.config, runId);
+    state.lastSeq = sequence ?? 0;
+    return true;
+  }
+  if (!state.runId && runId) state.runId = runId;
+  if (runId && state.runId && runId !== state.runId) return false;
+  if (sequence === null) return true;
+  if (sequence <= state.lastSeq) return false;
+  if (state.lastSeq > 0 && sequence > state.lastSeq + 1) {
+    void reconcileState();
+    return false;
+  }
+  state.lastSeq = sequence;
+  return true;
+}
+
+function updateProgress(event) {
+  state.progress = normalizeProgress(event);
+  if (state.progress?.point_total) state.totalPoints = state.progress.point_total;
+}
+
+function storeAuthoritativeSample(event) {
+  if (!event.sample || typeof event.sample !== "object") return false;
+  const index = finiteInteger(event.index) ?? finiteInteger(event.point_index) ?? state.series.length + 1;
+  if (index < 1 || index > state.series.length + 1) {
+    void reconcileState();
+    return false;
+  }
+  const next = [...state.series];
+  next[index - 1] = event.sample;
+  state.series = next;
+  return true;
 }
 
 function handleEvent(event) {
+  if (!event || typeof event !== "object") return;
+  if (event.kind === "snapshot") {
+    applySnapshot(event.state);
+    return;
+  }
+  if (!acceptEvent(event)) return;
   switch (event.kind) {
-    case "snapshot":
-      applySnapshot(event.state);
-      break;
     case "started":
-      if (state.status !== "running") resetForRun(event.config);
-      else state.config = event.config;
+      state.config = event.config ?? state.config;
+      state.totalPoints = event.config?.samples ?? state.totalPoints;
+      state.latestMessage = `Carregando · ${state.series.length}/${state.totalPoints}`;
+      scheduleRender({ charts: true });
+      break;
+    case "progress":
+      updateProgress(event);
+      state.latestMessage = event.stage_label ?? "Carregando medições";
+      scheduleRender();
+      break;
+    case "observation":
+      updateProgress(event);
+      state.provisional = normalizeProvisional(event);
+      state.latestMessage = event.stage_label ?? "Atualizando medição";
+      scheduleRender({ charts: Boolean(state.provisional?.sample) });
       break;
     case "sample":
-      state.totalPoints = event.total;
-      state.series.push(event.sample);
-      state.latestMessage = `Executando · ${event.index}/${event.total}`;
-      render();
+      if (event.point_total ?? event.total) state.totalPoints = event.point_total ?? event.total;
+      if (!storeAuthoritativeSample(event)) break;
+      state.provisional = null;
+      state.latestMessage = `Carregando · ${event.index ?? event.point_index}/${state.totalPoints}`;
+      scheduleRender({ charts: true });
       break;
     case "complete":
       state.status = "complete";
+      state.startPending = false;
       state.panelMode = "review";
       state.result = event.result;
       state.series = event.result.benchmark_series ?? state.series;
       state.config = event.result.config ?? state.config;
+      state.totalPoints = state.series.length || state.totalPoints;
+      state.progress = null;
+      state.provisional = null;
       state.latestMessage = completionMessage(event.result);
-      render();
+      scheduleRender({ charts: true });
       break;
     case "error":
       state.status = "error";
-      state.latestMessage = event.message;
-      render();
+      state.startPending = false;
+      state.progress = null;
+      state.provisional = null;
+      state.latestMessage = event.message ?? "Falha";
+      scheduleRender({ charts: true });
+      break;
+    case "timed_out":
+      state.status = "timed_out";
+      state.startPending = false;
+      state.progress = null;
+      state.provisional = null;
+      state.latestMessage = event.message ?? "Tempo limite atingido";
+      scheduleRender({ charts: true });
       break;
     default:
       break;
@@ -582,6 +912,8 @@ function handleEvent(event) {
 }
 
 async function startBenchmark() {
+  if (state.status === "running") return;
+  resetForRun();
   try {
     const response = await fetch("/api/run", {
       method: "POST",
@@ -590,12 +922,41 @@ async function startBenchmark() {
     });
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.error ?? `HTTP ${response.status}`);
-    if (state.status !== "running") resetForRun();
+    if (state.startPending && typeof payload.run_id === "string") {
+      state.runId = payload.run_id;
+      state.lastSeq = 0;
+    }
   } catch (error) {
     state.status = "error";
+    state.startPending = false;
+    state.progress = null;
+    state.provisional = null;
     state.latestMessage = error.message;
     render();
   }
+}
+
+function reconcileState() {
+  if (state.reconcileInFlight) return state.reconcileInFlight;
+  state.connectionState = "reconciling";
+  if (state.status === "running") state.latestMessage = "Reconcilando stream";
+  scheduleRender();
+  const request = fetch("/api/state", { cache: "no-store" })
+    .then((response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.json();
+    })
+    .then((snapshot) => applySnapshot(snapshot))
+    .catch((error) => {
+      state.connectionState = "error";
+      if (state.status === "running") state.latestMessage = `Reconexão pendente · ${error.message}`;
+      scheduleRender();
+    })
+    .finally(() => {
+      if (state.reconcileInFlight === request) state.reconcileInFlight = null;
+    });
+  state.reconcileInFlight = request;
+  return request;
 }
 
 async function generateReport() {
@@ -681,7 +1042,10 @@ for (const button of ui.targetButtons) {
 for (const tab of ui.metricTabs) tab.addEventListener("click", () => selectMetric(tab.dataset.chart));
 
 fetch("/api/state")
-  .then((response) => response.json())
+  .then((response) => {
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
+  })
   .then(applySnapshot)
   .catch((error) => {
     state.status = "error";
@@ -690,21 +1054,31 @@ fetch("/api/state")
   });
 
 const events = new EventSource("/api/events");
-events.onopen = () => { ui.connection.dataset.state = "connected"; };
+events.onopen = () => {
+  const wasReconnecting = state.connectionState === "reconciling" || state.connectionState === "error";
+  state.connectionState = "connected";
+  scheduleRender();
+  if (wasReconnecting) void reconcileState();
+};
 events.onerror = () => {
-  ui.connection.dataset.state = "error";
-  if (state.status !== "running") {
+  state.connectionState = state.status === "running" ? "reconciling" : "error";
+  if (state.status === "running") {
+    state.latestMessage = "Reconectando stream";
+    void reconcileState();
+  } else {
     state.latestMessage = "Servidor indisponível";
-    render();
   }
+  scheduleRender();
 };
 events.onmessage = (message) => {
   try {
     handleEvent(JSON.parse(message.data));
   } catch (error) {
     state.status = "error";
+    state.progress = null;
+    state.provisional = null;
     state.latestMessage = `Evento inválido: ${error.message}`;
-    render();
+    scheduleRender({ charts: true });
   }
 };
 
