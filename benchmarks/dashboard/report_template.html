@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Laudo técnico · $target_label</title>
+  <style>
+    :root {
+      --ink: #111827;
+      --muted: #5b6472;
+      --line: #cbd2dc;
+      --panel: #f4f6f9;
+      --pass: #087a52;
+      --fail: #bd2438;
+      --warn: #9a5a00;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: #fff;
+      font: 14px/1.48 Arial, sans-serif;
+    }
+    main { max-width: 1180px; margin: 0 auto; padding: 36px; }
+    h1 { margin: 4px 0 8px; font-size: 28px; }
+    h2 {
+      margin: 32px 0 10px;
+      padding-bottom: 7px;
+      border-bottom: 2px solid var(--ink);
+      font-size: 18px;
+    }
+    h3 { margin: 0; font-size: 15px; }
+    p { margin: 7px 0; }
+    code,
+    pre,
+    .mono { font-family: Consolas, "Liberation Mono", monospace; }
+    code { overflow-wrap: anywhere; }
+    .eyebrow,
+    dt {
+      color: var(--muted);
+      font: 700 10px/1.2 Consolas, monospace;
+      letter-spacing: .12em;
+    }
+    .lead { font-size: 16px; }
+    .identity {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 1px;
+      margin: 22px 0;
+      border: 1px solid var(--line);
+      background: var(--line);
+    }
+    .identity div { padding: 12px; background: #fff; }
+    .identity strong { display: block; margin-top: 5px; overflow-wrap: anywhere; }
+    .verdict {
+      padding: 16px;
+      border-left: 5px solid var(--warn);
+      background: var(--panel);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th,
+    td {
+      padding: 9px;
+      border: 1px solid var(--line);
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: var(--panel); }
+    .values span { white-space: nowrap; }
+    .pass { color: var(--pass); font-weight: 700; }
+    .fail { color: var(--fail); font-weight: 700; }
+    .tradeoff { margin: 12px 0; border: 1px solid var(--line); }
+    .tradeoff header { display: grid; gap: 4px; padding: 12px; background: var(--panel); }
+    .tradeoff dl { display: grid; grid-template-columns: repeat(2, 1fr); margin: 0; }
+    .tradeoff dl div { padding: 12px; border-top: 1px solid var(--line); }
+    .tradeoff dl div:nth-child(odd) { border-right: 1px solid var(--line); }
+    dd { margin: 5px 0 0; }
+    .empty { padding: 12px; background: var(--panel); }
+    .notice { padding: 12px; border: 1px solid #e2bc72; background: #fff8e8; }
+    details { margin-top: 24px; }
+    pre {
+      max-height: 720px;
+      overflow: auto;
+      padding: 16px;
+      color: #eef2ff;
+      background: #101521;
+      font-size: 10px;
+      white-space: pre-wrap;
+    }
+    footer {
+      margin-top: 36px;
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 11px;
+    }
+    @media print {
+      main { max-width: none; padding: 12mm; }
+      details { display: none; }
+      h2,
+      .tradeoff,
+      table { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <span class="eyebrow">IRIS / LAUDO TÉCNICO DE EFICIÊNCIA</span>
+    <h1>$target_label</h1>
+    <p class="lead">
+      Diagnóstico determinístico da execução gravada. Velocidade, contexto e
+      armazenamento são avaliados junto das capacidades que o custo sustenta.
+    </p>
+
+    <section class="identity">
+      <div><span class="eyebrow">EXECUÇÃO</span><strong class="mono">$run_id</strong></div>
+      <div><span class="eyebrow">RESULTADO</span><strong>$source_generated_at</strong></div>
+      <div><span class="eyebrow">LAUDO</span><strong>$generated_at</strong></div>
+      <div>
+        <span class="eyebrow">SHA-256 DA EVIDÊNCIA</span>
+        <strong class="mono">$result_sha256</strong>
+      </div>
+    </section>
+
+    <section class="verdict">
+      <span class="eyebrow">DECISÃO GERAL</span>
+      <h3>$headline</h3>
+      <p>$detail</p>
+      <p>
+        <strong>$target_label:</strong> $target_passed/$target_required gates;
+        protocolo $protocol_label.
+      </p>
+    </section>
+
+    <h2>1. Capacidades independentes</h2>
+    <table>
+      <thead><tr><th>Gate</th>$system_headers</tr></thead>
+      <tbody>$gate_rows</tbody>
+    </table>
+
+    <h2>2. Métricas e posição do alvo</h2>
+    <p class="notice">
+      Uma posição mede apenas a métrica indicada. Linhas diagnósticas não geram
+      vencedor, e saídas assimétricas mantêm sua ressalva.
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th>Métrica</th><th>Valores</th><th>Alvo</th><th>Fronteira</th>
+          <th>Diferença</th><th>Validade</th>
+        </tr>
+      </thead>
+      <tbody>$metric_rows</tbody>
+    </table>
+
+    <h2>3. Matriz custo × retorno</h2>
+    <p>
+      Para cada perda da IRIS, o laudo distingue capacidade comprovada de
+      atribuição causal. A coexistência entre custo e benefício não prova que um
+      causou integralmente o outro.
+    </p>
+    $tradeoff_rows
+
+    <h2>4. Provas algorítmicas da IRIS</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Prova</th><th>Gate nesta execução</th>
+          <th>Invariante/mecanismo</th><th>Fonte e teste</th>
+        </tr>
+      </thead>
+      <tbody>$proof_rows</tbody>
+    </table>
+    <p class="notice">
+      <strong>Escopo da prova:</strong> os gates provam comportamento nos fixtures
+      congelados desta execução; código e testes demonstram o mecanismo. Nenhum
+      deles, isoladamente, prova que todo byte ou milissegundo adicional foi
+      necessário. Essa causalidade exige as ablações da seção 3.
+    </p>
+
+    <h2>5. Plano de engenharia priorizado</h2>
+    <table>
+      <thead>
+        <tr><th>Prioridade</th><th>Frente</th><th>Ação</th><th>Critério de aceite</th></tr>
+      </thead>
+      <tbody>$priority_rows</tbody>
+    </table>
+
+    <h2>6. Proveniência</h2>
+    <table>
+      <thead>
+        <tr><th>Sistema</th><th>Commit</th><th>Identidade adicional</th><th>Dirty</th></tr>
+      </thead>
+      <tbody>$provenance_rows</tbody>
+    </table>
+    <p>Proxy de contexto: $context_estimator. Não é tokenizer de modelo.</p>
+
+    <details>
+      <summary>Anexo A — evidência canônica completa</summary>
+      <pre>$evidence_json</pre>
+    </details>
+    <footer>
+      Documento local, sem inferência de IA no momento da geração. Resultado
+      SHA-256: <span class="mono">$result_sha256</span>.
+    </footer>
+  </main>
+</body>
+</html>

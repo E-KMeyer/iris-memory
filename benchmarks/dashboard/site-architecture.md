@@ -7,8 +7,9 @@
 3. Acompanhar sete gráficos simultâneos e cinco cargas reais sem scroll.
 4. Ao concluir, analisar um gráfico ampliado.
 5. Usar `Ver grade` e `Ver análise` para alternar as duas leituras sem repetir a execução.
-6. Alternar entre tokens, latência, ingestão e armazenamento sem perder os pontos gravados.
-7. Trocar a memória-alvo para recalcular destaque, posição e vitória/derrota sobre o mesmo ensaio.
+6. Gerar um laudo HTML determinístico para o alvo selecionado, sem repetir ou alterar a execução.
+7. Alternar entre tokens, latência, ingestão e armazenamento sem perder os pontos gravados.
+8. Trocar a memória-alvo para recalcular destaque, posição e vitória/derrota sobre o mesmo ensaio.
 
 ## Hierarquia fixa
 

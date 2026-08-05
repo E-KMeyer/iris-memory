@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import hmac
+import html
 import importlib.util
 import json
 import math
@@ -33,9 +34,10 @@ from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from string import Template
 from types import ModuleType
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ASSET_ROOT = Path(__file__).resolve().parent / "dashboard"
@@ -43,6 +45,7 @@ RUNTIME_ROOT = PROJECT_ROOT / "benchmark-results"
 DEFAULT_PID_PATH = RUNTIME_ROOT / "dashboard.pid"
 DEFAULT_LOG_PATH = RUNTIME_ROOT / "dashboard.log"
 MAX_REQUEST_BYTES = 16_384
+MAX_REPORT_BYTES = 8 * 1024 * 1024
 MIN_QUERY_REPEATS_FOR_CONCLUSION = 3
 SOURCE_AUDIT_PATH = PROJECT_ROOT / "docs" / "SOURCE_AUDIT.md"
 
@@ -62,6 +65,202 @@ INDEPENDENT_GATE_LABELS = {
     "bounded_context": "Contexto com orçamento",
     "audited_redaction": "Exclusão auditável",
 }
+
+REPORT_METRICS: tuple[dict[str, Any], ...] = (
+    {
+        "key": "exact_context",
+        "label": "Contexto · recuperação exata",
+        "path": ("token_efficiency", "exact_event"),
+        "unit": "proxy",
+        "digits": 0,
+        "direction": "lower",
+        "ranked": True,
+        "comparability": "comparável com ressalva: saídas funcionalmente assimétricas",
+    },
+    {
+        "key": "structural_context",
+        "label": "Contexto · consulta estrutural",
+        "path": ("token_efficiency", "structural_two_hop"),
+        "unit": "proxy",
+        "digits": 0,
+        "direction": "lower",
+        "ranked": True,
+        "comparability": "comparável na tarefa estrutural correta de dois saltos",
+    },
+    {
+        "key": "exact_latency",
+        "label": "Latência · recuperação exata",
+        "path": ("resource_views", "exact_latency_ms"),
+        "unit": "ms",
+        "digits": 2,
+        "direction": "lower",
+        "ranked": True,
+        "comparability": "comparável com ressalva: serialização e conteúdo distintos",
+    },
+    {
+        "key": "structural_latency",
+        "label": "Latência · consulta estrutural",
+        "path": ("resource_views", "graph_latency_ms"),
+        "unit": "ms",
+        "digits": 2,
+        "direction": "lower",
+        "ranked": True,
+        "comparability": "comparável na tarefa estrutural correta de dois saltos",
+    },
+    {
+        "key": "ingest",
+        "label": "Vazão · ingestão durável",
+        "path": ("resource_views", "ingest_items_per_second"),
+        "unit": "itens/s",
+        "digits": 0,
+        "direction": "higher",
+        "ranked": False,
+        "comparability": "diagnóstico: IRIS in-process × OptMem CLI fresca",
+    },
+    {
+        "key": "event_storage",
+        "label": "Armazenamento · bytes por evento",
+        "path": ("resource_views", "event_storage_bytes_per_item"),
+        "unit": "B/evento",
+        "digits": 1,
+        "direction": "lower",
+        "ranked": True,
+        "comparability": "comparável com ressalva: responsabilidades persistidas distintas",
+    },
+    {
+        "key": "artifact_storage",
+        "label": "Armazenamento · artefato total",
+        "path": ("resource_views", "artifact_storage_bytes"),
+        "unit": "bytes",
+        "digits": 0,
+        "direction": "lower",
+        "ranked": False,
+        "comparability": "diagnóstico: ledger, log e grafo não são artefatos equivalentes",
+    },
+)
+
+IRIS_TRADEOFFS: dict[str, dict[str, str]] = {
+    "exact_context": {
+        "return": (
+            "A resposta rica transporta identidade, fonte, confiança, validade temporal "
+            "e metadados; esses campos tornam a evidência citável e verificável por escopo."
+        ),
+        "proof": (
+            "O artefato bruto medido contém esses campos; HybridRetriever.search resolve "
+            "project/as_of antes da saída, e os gates exact_event_retrieval, temporal_truth "
+            "e scope_isolation passaram."
+        ),
+        "ablation": (
+            "Executar a mesma consulta em perfis compact e audit, com a mesma evidência e "
+            "os mesmos gates; atribuir ao envelope apenas a diferença entre os perfis."
+        ),
+    },
+    "structural_context": {
+        "return": (
+            "O contexto inclui regra de não execução, escopo da requisição, confiança, "
+            "digest/commit do grafo e localização dos dois endpoints de cada aresta."
+        ),
+        "proof": (
+            "ContextAssembler preserva proveniência e orçamento; o artefato medido contém "
+            "o registro do import e as fontes dos endpoints, e structural_two_hop passou."
+        ),
+        "ablation": (
+            "Comparar envelope atual com uma codificação por dicionário para fontes e chaves, "
+            "mantendo digest, commit, confiança, endpoints e correção bit a bit verificáveis."
+        ),
+    },
+    "exact_latency": {
+        "return": (
+            "A busca filtra projeto e tempo, resolve proveniência, combina rankings por RRF "
+            "e revalida qualquer backend semântico antes de materializar o resultado."
+        ),
+        "proof": (
+            "HybridRetriever.search aplica resolução local a cada candidato; testes rejeitam "
+            "vazamento entre projetos e evidência futura, e os gates correspondentes passaram."
+        ),
+        "ablation": (
+            "Medir separadamente startup da CLI, abertura/validação SQLite, FTS, resolução "
+            "temporal, expansão de grafo e serialização; otimizar somente o componente dominante."
+        ),
+    },
+    "event_storage": {
+        "return": (
+            "Cada evento mantém envelope encadeado, payload hash-bound removível, checkpoint "
+            "e índice FTS pronto no mesmo commit durável."
+        ),
+        "proof": (
+            "Hᵢ = SHA-256('iris-event-v2' ∥ Hᵢ₋₁ ∥ canonical(envelopeᵢ)); append_events "
+            "publica envelopes, payloads, FTS e checkpoint numa única transação, e verify_chain "
+            "recalcula a cadeia."
+        ),
+        "ablation": (
+            "Usar SQLite dbstat e checkpoint fixo para decompor bytes por tabela/índice/WAL; "
+            "comparar ledger, payload e FTS sem remover integridade ou prontidão de consulta."
+        ),
+    },
+}
+
+IRIS_ALGORITHM_PROOFS: tuple[dict[str, str], ...] = (
+    {
+        "id": "A1",
+        "title": "Integridade e atomicidade",
+        "gate": "event_ingest",
+        "invariant": (
+            "Hᵢ = SHA-256('iris-event-v2' ∥ Hᵢ₋₁ ∥ canonical(envelopeᵢ)); "
+            "um lote confirmado publica envelope, payload, FTS e checkpoint juntos."
+        ),
+        "source": "src/iris_memory/store.py::_append_events; MemoryStore.verify_chain",
+        "test": (
+            "tests/test_store.py::test_atomic_batch_rolls_back_envelopes_payloads_fts_and_checkpoint"
+        ),
+    },
+    {
+        "id": "A2",
+        "title": "Escopo e verdade temporal",
+        "gate": "scope_isolation",
+        "invariant": (
+            "Todo candidato é resolvido novamente com project e as_of antes do ranking final; "
+            "um backend opcional não pode ampliar o escopo local."
+        ),
+        "source": "src/iris_memory/retrieval.py::HybridRetriever.search::_resolve",
+        "test": (
+            "tests/test_retrieval.py::test_semantic_backend_result_is_rechecked_against_project_scope"
+        ),
+    },
+    {
+        "id": "A3",
+        "title": "Contexto limitado e citável",
+        "gate": "bounded_context",
+        "invariant": (
+            "Uma evidência só entra se estimate_tokens(candidato) ≤ orçamento; fonte, confiança "
+            "e vínculos de evidência permanecem no JSONL."
+        ),
+        "source": "src/iris_memory/context.py::ContextAssembler.assemble",
+        "test": "tests/test_retrieval.py::test_context_is_cited_and_respects_budget",
+    },
+    {
+        "id": "A4",
+        "title": "Redação auditável",
+        "gate": "audited_redaction",
+        "invariant": (
+            "A remoção anexa prova posterior com hashes, invalida projeções e elimina o payload "
+            "na mesma transação sem reescrever a cadeia."
+        ),
+        "source": "src/iris_memory/store.py::MemoryStore.redact_event",
+        "test": "tests/test_store.py::test_redaction_erases_payload_and_rebuildable_derivatives",
+    },
+    {
+        "id": "A5",
+        "title": "Travessia estrutural com proveniência",
+        "gate": "structural_two_hop",
+        "invariant": (
+            "A expansão é limitada por profundidade e cada aresta selecionada conserva import, "
+            "digest e localização dos endpoints."
+        ),
+        "source": "src/iris_memory/retrieval.py::HybridRetriever._graph_expand",
+        "test": "benchmarks/compare_baselines.py::_structural_two_hop_correct",
+    },
+)
 
 
 def _load_baseline() -> ModuleType:
@@ -83,7 +282,16 @@ def _runtime_source_manifest_sha256() -> str:
         Path(__file__).resolve(),
         Path(__file__).with_name("compare_baselines.py").resolve(),
         *(PROJECT_ROOT / "src" / "iris_memory").rglob("*.py"),
-        *(ASSET_ROOT / name for name in ("index.html", "app.js", "styles.css", "cinematic.css")),
+        *(
+            ASSET_ROOT / name
+            for name in (
+                "index.html",
+                "app.js",
+                "styles.css",
+                "cinematic.css",
+                "report_template.html",
+            )
+        ),
     ]
     digest = hashlib.sha256()
     for path in sorted(paths):
@@ -1667,6 +1875,423 @@ def _run_comparison(
     return result
 
 
+def _report_path(result: dict[str, Any], path: tuple[str, ...]) -> Any:
+    current: Any = result
+    for key in path:
+        if not isinstance(current, dict):
+            return None
+        current = current.get(key)
+    return current
+
+
+def _report_number(value: Any, *, digits: int = 0) -> str:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return "N/D"
+    if not math.isfinite(float(value)):
+        return "N/D"
+    return f"{float(value):,.{digits}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _report_metric_value(value: Any, metric: dict[str, Any]) -> str:
+    formatted = _report_number(value, digits=metric["digits"])
+    return formatted if formatted == "N/D" else f"{formatted} {metric['unit']}"
+
+
+def _report_metric_analysis(
+    result: dict[str, Any], target: str
+) -> list[dict[str, Any]]:
+    eligible = result.get("measurement_protocol", {}).get("conclusion_eligible") is True
+    analyses: list[dict[str, Any]] = []
+    for metric in REPORT_METRICS:
+        values = _report_path(result, metric["path"])
+        values = values if isinstance(values, dict) else {}
+        numeric = {
+            system: float(value)
+            for system, value in values.items()
+            if system in SYSTEM_LABELS
+            and not isinstance(value, bool)
+            and isinstance(value, int | float)
+            and math.isfinite(float(value))
+        }
+        target_value = numeric.get(target)
+        outcome = "unsupported"
+        best_value: float | None = None
+        best_systems: list[str] = []
+        delta_text = "—"
+        if target_value is not None and not metric["ranked"]:
+            outcome = "diagnostic"
+        elif target_value is not None and not eligible:
+            outcome = "ineligible"
+        elif target_value is not None and numeric:
+            chooser = min if metric["direction"] == "lower" else max
+            best_value = chooser(numeric.values())
+            best_systems = [
+                system
+                for system, value in numeric.items()
+                if math.isclose(value, best_value, rel_tol=1e-12, abs_tol=1e-12)
+            ]
+            if target in best_systems:
+                outcome = "tie" if len(best_systems) > 1 else "frontier"
+                delta_text = "fronteira medida"
+            else:
+                outcome = "measured"
+                absolute = (
+                    target_value - best_value
+                    if metric["direction"] == "lower"
+                    else best_value - target_value
+                )
+                relative = absolute / abs(best_value) if best_value else None
+                relative_text = (
+                    f"; {relative * 100:.1f}% acima da fronteira"
+                    if relative is not None and metric["direction"] == "lower"
+                    else f"; {relative * 100:.1f}% abaixo da fronteira"
+                    if relative is not None
+                    else ""
+                )
+                delta_text = (
+                    f"{_report_metric_value(absolute, metric)}{relative_text}"
+                )
+        analyses.append(
+            {
+                **metric,
+                "values": values,
+                "numeric": numeric,
+                "target_value": target_value,
+                "best_value": best_value,
+                "best_systems": best_systems,
+                "outcome": outcome,
+                "delta_text": delta_text,
+            }
+        )
+    return analyses
+
+
+def _report_direct_artifact_proof(result: dict[str, Any], metric_key: str) -> str:
+    systems = result.get("systems", {})
+    iris = systems.get("iris_memory", {}) if isinstance(systems, dict) else {}
+    if metric_key == "structural_context":
+        raw = iris.get("graph_two_hop", {}).get("raw_output")
+        if not isinstance(raw, str):
+            return ""
+        encoded_lines = [line.encode() for line in raw.splitlines(keepends=True)]
+        edge_bytes = sum(
+            len(line) for line in encoded_lines if b'"type":"graph_edge"' in line
+        )
+        provenance_bytes = sum(
+            len(line)
+            for line in encoded_lines
+            if b'"type":"provenance_registry"' in line
+        )
+        total_bytes = len(raw.encode())
+        envelope_bytes = max(0, total_bytes - edge_bytes - provenance_bytes)
+        target = result.get("token_efficiency", {}).get(
+            "iris_structural_reduction_target_percent"
+        )
+        target_text = (
+            f" A redução para empatar a fronteira é {float(target):.2f}%."
+            if isinstance(target, int | float) and not isinstance(target, bool)
+            else ""
+        )
+        return (
+            " Decomposição direta do artefato medido: "
+            f"{edge_bytes} B em arestas, {provenance_bytes} B no registro de "
+            f"proveniência e {envelope_bytes} B em envelope/footer."
+            f"{target_text}"
+        )
+    if metric_key == "exact_context":
+        raw = iris.get("exact_retrieval", {}).get("raw_output")
+        if not isinstance(raw, str):
+            return ""
+        try:
+            compact = json.dumps(
+                json.loads(raw), ensure_ascii=False, separators=(",", ":")
+            )
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return ""
+        raw_bytes = len(raw.encode())
+        compact_bytes = len(compact.encode())
+        compact_proxy = math.ceil(len(compact) / 3.5)
+        return (
+            " Ablação de serialização sem remover campos: "
+            f"{raw_bytes} B → {compact_bytes} B e ~{compact_proxy} proxy; "
+            "isso reduz formatação, mas não iguala o contrato de uma linha do OptMem."
+        )
+    return ""
+
+
+def _technical_report_document(
+    result: dict[str, Any], *, target: str, run_id: str | None
+) -> tuple[bytes, str, str]:
+    if target not in SYSTEM_LABELS:
+        raise ValueError("unknown report target")
+
+    escape = lambda value: html.escape(str(value), quote=True)  # noqa: E731
+    canonical_result = json.dumps(
+        result,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode()
+    result_sha256 = hashlib.sha256(canonical_result).hexdigest()
+    source_generated_at = result.get("generated_at", "unknown")
+    generated_at = source_generated_at
+    stamp = "".join(character for character in str(source_generated_at) if character.isdigit())[:14]
+    stamp = stamp or "sem-data"
+    filename = f"laudo-tecnico-{target.replace('_', '-')}-{stamp}.html"
+
+    readiness = result.get("independent_readiness", {})
+    decision = readiness.get("decision", {})
+    qualification = readiness.get("qualification", {})
+    gates = readiness.get("gates", {})
+    gate_labels = readiness.get("gate_labels", INDEPENDENT_GATE_LABELS)
+    protocol = result.get("measurement_protocol", {})
+    provenance = result.get("provenance", {})
+    target_qualification = qualification.get(target, {})
+    analyses = _report_metric_analysis(result, target)
+
+    outcome_labels = {
+        "frontier": "VENCE",
+        "tie": "EMPATE",
+        "measured": "PERDE",
+        "unsupported": "N/D",
+        "ineligible": "INELEGÍVEL",
+        "diagnostic": "DIAGNÓSTICO",
+    }
+    metric_rows: list[str] = []
+    for analysis in analyses:
+        values = "<br>".join(
+            f"<span>{escape(SYSTEM_LABELS[system])}: "
+            f"{escape(_report_metric_value(analysis['values'].get(system), analysis))}</span>"
+            for system in SYSTEM_LABELS
+        )
+        best = (
+            ", ".join(SYSTEM_LABELS[system] for system in analysis["best_systems"])
+            if analysis["best_systems"]
+            else "—"
+        )
+        metric_rows.append(
+            "<tr>"
+            f"<th>{escape(analysis['label'])}</th>"
+            f"<td class=values>{values}</td>"
+            f"<td>{escape(outcome_labels[analysis['outcome']])}</td>"
+            f"<td>{escape(best)}</td>"
+            f"<td>{escape(analysis['delta_text'])}</td>"
+            f"<td>{escape(analysis['comparability'])}</td>"
+            "</tr>"
+        )
+
+    gate_rows: list[str] = []
+    for gate, label in gate_labels.items():
+        cells = "".join(
+            f"<td class={'pass' if gates.get(system, {}).get(gate) is True else 'fail'}>"
+            f"{'PASSA' if gates.get(system, {}).get(gate) is True else 'FALHA'}</td>"
+            for system in SYSTEM_LABELS
+        )
+        gate_rows.append(f"<tr><th>{escape(label)}</th>{cells}</tr>")
+
+    tradeoff_rows: list[str] = []
+    if target == "iris_memory":
+        for analysis in analyses:
+            tradeoff = IRIS_TRADEOFFS.get(analysis["key"])
+            if analysis["outcome"] != "measured" or tradeoff is None:
+                continue
+            best = ", ".join(
+                SYSTEM_LABELS[system] for system in analysis["best_systems"]
+            )
+            cost = (
+                f"{_report_metric_value(analysis['target_value'], analysis)}; "
+                f"fronteira {best}: {_report_metric_value(analysis['best_value'], analysis)}; "
+                f"diferença {analysis['delta_text']}"
+            )
+            direct_proof = _report_direct_artifact_proof(result, analysis["key"])
+            tradeoff_rows.append(
+                "<article class=tradeoff>"
+                f"<header><span>{escape(analysis['label'])}</span>"
+                f"<strong>{escape(cost)}</strong></header>"
+                "<dl><div><dt>RETORNO OBSERVÁVEL</dt>"
+                f"<dd>{escape(tradeoff['return'])}</dd></div>"
+                "<div><dt>PROVA DE ALGORITMO</dt>"
+                f"<dd>{escape(tradeoff['proof'] + direct_proof)}</dd></div>"
+                "<div><dt>VEREDITO CAUSAL</dt><dd>Capacidade comprovada; "
+                "a causalidade custo → benefício ainda não foi provada.</dd></div>"
+                "<div><dt>ABLAÇÃO EXIGIDA</dt>"
+                f"<dd>{escape(tradeoff['ablation'])}</dd></div></dl>"
+                "</article>"
+            )
+    if not tradeoff_rows:
+        tradeoff_rows.append(
+            "<p class=empty>Nenhuma perda classificável possui matriz de trade-off "
+            "para este alvo.</p>"
+        )
+
+    iris_gates = gates.get("iris_memory", {})
+    proof_rows = "".join(
+        "<tr>"
+        f"<th>{escape(proof['id'])} · {escape(proof['title'])}</th>"
+        f"<td class={'pass' if iris_gates.get(proof['gate']) is True else 'fail'}>"
+        f"{'PASSA' if iris_gates.get(proof['gate']) is True else 'FALHA'}</td>"
+        f"<td><code>{escape(proof['invariant'])}</code></td>"
+        f"<td><code>{escape(proof['source'])}</code><br><small>{escape(proof['test'])}</small></td>"
+        "</tr>"
+        for proof in IRIS_ALGORITHM_PROOFS
+    )
+
+    priorities: list[tuple[str, str, str, str]] = []
+    iris_missing = qualification.get("iris_memory", {}).get("missing", [])
+    if "native_structural_extraction" in iris_missing:
+        priorities.append(
+            (
+                "P0",
+                "Extração estrutural nativa",
+                (
+                    "Implementar extrator local mínimo com contrato de nós, arestas, "
+                    "localização, confiança e digest; manter Graphify apenas como "
+                    "baseline/adaptador."
+                ),
+                (
+                    "IRIS atinge 8/8 gates em corpus congelado e reproduz a consulta "
+                    "de dois saltos sem artefato externo."
+                ),
+            )
+        )
+    lost_keys = {item["key"] for item in analyses if item["outcome"] == "measured"}
+    if lost_keys & {"exact_context", "structural_context"}:
+        structural = next(
+            (item for item in analyses if item["key"] == "structural_context"),
+            None,
+        )
+        structural_goal = (
+            max(0, math.floor(structural["best_value"]) - 1)
+            if structural and structural["best_value"] is not None
+            else None
+        )
+        structural_validation = (
+            f"Reduzir para ≤{structural_goal} proxy e manter correção, hashes de "
+            "evidência e gates de segurança."
+            if structural_goal is not None
+            else (
+                "Reduzir o proxy estrutural sem alterar correção, hashes de "
+                "evidência nem gates de segurança."
+            )
+        )
+        priorities.append(
+            (
+                "P0",
+                "Perfis compact/audit com ablação",
+                (
+                    "Adicionar codificação compacta que preserve digest, fonte, "
+                    "confiança, escopo e validade; medir contra o envelope atual."
+                ),
+                structural_validation,
+            )
+        )
+    if "exact_latency" in lost_keys:
+        priorities.append(
+            (
+                "P1",
+                "Decompor o caminho de recuperação exata",
+                (
+                    "Medir startup da CLI, conexão/verify SQLite, FTS, resolução, "
+                    "expansão e JSON; criar fast path exato somente após localizar "
+                    "o dominante."
+                ),
+                "p95 e mediana menores com os mesmos sete repeats, CI95, artefato e gates.",
+            )
+        )
+    if "event_storage" in lost_keys:
+        priorities.append(
+            (
+                "P2",
+                "Orçamento físico por responsabilidade",
+                (
+                    "Instrumentar SQLite dbstat e WAL/checkpoint para atribuir bytes "
+                    "a envelope, payload, FTS e índices antes de otimizar."
+                ),
+                (
+                    "Relatório de bytes por componente e redução medida sem remover "
+                    "FULL, hash chain, FTS ou redação auditável."
+                ),
+            )
+        )
+    priorities.append(
+        (
+            "P2",
+            "Tokens reais por modelo",
+            (
+                "Manter o proxy determinístico e adicionar tokenizadores congelados "
+                "como vistas auxiliares."
+            ),
+            "Laudo informa proxy e tokens reais sem misturá-los num score universal.",
+        )
+    )
+    priority_rows = "".join(
+        f"<tr><td>{escape(priority)}</td><th>{escape(title)}</th>"
+        f"<td>{escape(action)}</td><td>{escape(validation)}</td></tr>"
+        for priority, title, action, validation in priorities
+    )
+
+    provenance_rows = []
+    for system in SYSTEM_LABELS:
+        identity = provenance.get(system, {})
+        secondary_identity = identity.get(
+            "tree_hash", identity.get("status_sha256", "N/D")
+        )
+        dirty = identity.get("dirty", identity.get("tracked_dirty", "N/D"))
+        provenance_rows.append(
+            "<tr>"
+            f"<th>{escape(SYSTEM_LABELS[system])}</th>"
+            f"<td><code>{escape(identity.get('commit', 'N/D'))}</code></td>"
+            f"<td><code>{escape(secondary_identity)}</code></td>"
+            f"<td>{escape(dirty)}</td>"
+            "</tr>"
+        )
+
+    evidence_json = html.escape(
+        json.dumps(
+            result, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False
+        ),
+        quote=False,
+    )
+    target_label = SYSTEM_LABELS[target]
+    headline = decision.get("headline", "Sem decisão geral")
+    detail = decision.get("detail", "—")
+    protocol_label = (
+        "elegível" if protocol.get("conclusion_eligible") is True else "inelegível"
+    )
+    template = Template(
+        (ASSET_ROOT / "report_template.html").read_text(encoding="utf-8")
+    )
+    report = template.substitute(
+        target_label=escape(target_label),
+        run_id=escape(run_id or "N/D"),
+        source_generated_at=escape(source_generated_at),
+        generated_at=escape(generated_at),
+        result_sha256=escape(result_sha256),
+        headline=escape(headline),
+        detail=escape(detail),
+        target_passed=escape(target_qualification.get("passed", 0)),
+        target_required=escape(
+            target_qualification.get("required", len(gate_labels))
+        ),
+        protocol_label=protocol_label,
+        system_headers="".join(
+            f"<th>{escape(label)}</th>" for label in SYSTEM_LABELS.values()
+        ),
+        gate_rows="".join(gate_rows),
+        metric_rows="".join(metric_rows),
+        tradeoff_rows="".join(tradeoff_rows),
+        proof_rows=proof_rows,
+        priority_rows=priority_rows,
+        provenance_rows="".join(provenance_rows),
+        context_estimator=escape(
+            provenance.get("context_measurement", {}).get("estimator", "N/D")
+        ),
+        evidence_json=evidence_json,
+    )
+    return report.encode(), filename, result_sha256
+
+
 class DashboardRuntime:
     def __init__(self, *, optmem_repo: Path, graphify_bin: Path) -> None:
         self.optmem_repo = optmem_repo
@@ -1812,7 +2437,13 @@ def _handler(runtime: DashboardRuntime) -> type[BaseHTTPRequestHandler]:
         server_version = "IrisBenchmarkDashboard/1"
         protocol_version = "HTTP/1.1"
 
-        def _headers(self, *, content_type: str, length: int | None = None) -> None:
+        def _headers(
+            self,
+            *,
+            content_type: str,
+            length: int | None = None,
+            content_security_policy: str | None = None,
+        ) -> None:
             self.send_header("Content-Type", content_type)
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -1820,7 +2451,8 @@ def _handler(runtime: DashboardRuntime) -> type[BaseHTTPRequestHandler]:
             self.send_header("X-Frame-Options", "DENY")
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                content_security_policy
+                or "default-src 'self'; script-src 'self'; style-src 'self'; "
                 "connect-src 'self'; img-src 'self' data:; object-src 'none'; "
                 "base-uri 'none'; frame-ancestors 'none'",
             )
@@ -1858,6 +2490,8 @@ def _handler(runtime: DashboardRuntime) -> type[BaseHTTPRequestHandler]:
                 self._static("cinematic.css", "text/css; charset=utf-8")
             elif path == "/api/state":
                 self._json(HTTPStatus.OK, runtime.snapshot())
+            elif path == "/api/report":
+                self._report()
             elif path == "/api/events":
                 self._events()
             elif path == "/api/health":
@@ -1872,6 +2506,56 @@ def _handler(runtime: DashboardRuntime) -> type[BaseHTTPRequestHandler]:
                 )
             else:
                 self.send_error(HTTPStatus.NOT_FOUND)
+
+        def _report(self) -> None:
+            snapshot = runtime.snapshot()
+            if snapshot.get("status") != "complete" or not isinstance(
+                snapshot.get("result"), dict
+            ):
+                self._json(
+                    HTTPStatus.CONFLICT,
+                    {"error": "a completed benchmark result is required"},
+                )
+                return
+            query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+            targets = query.get("target", ["iris_memory"])
+            if len(targets) != 1 or targets[0] not in SYSTEM_LABELS:
+                self._json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": "invalid target"})
+                return
+            try:
+                body, filename, result_sha256 = _technical_report_document(
+                    snapshot["result"],
+                    target=targets[0],
+                    run_id=snapshot.get("run_id"),
+                )
+            except (TypeError, ValueError) as exc:
+                self._json(
+                    HTTPStatus.UNPROCESSABLE_ENTITY,
+                    {"error": f"report evidence is invalid: {exc}"},
+                )
+                return
+            if len(body) > MAX_REPORT_BYTES:
+                self._json(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    {"error": "report exceeds the local document size limit"},
+                )
+                return
+            report_sha256 = hashlib.sha256(body).hexdigest()
+            self.send_response(HTTPStatus.OK)
+            self._headers(
+                content_type="text/html; charset=utf-8",
+                length=len(body),
+                content_security_policy=(
+                    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+                    "object-src 'none'; base-uri 'none'; form-action 'none'; "
+                    "frame-ancestors 'none'"
+                ),
+            )
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("ETag", f'"{report_sha256}"')
+            self.send_header("X-IRIS-Result-SHA256", result_sha256)
+            self.end_headers()
+            self.wfile.write(body)
 
         def _events(self) -> None:
             self.send_response(HTTPStatus.OK)

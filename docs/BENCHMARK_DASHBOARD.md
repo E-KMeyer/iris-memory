@@ -92,6 +92,24 @@ The exact-retrieval context lane is intentionally labelled asymmetric: Iris
 returns provenance-rich JSON while OptMem returns a matching raw line. The
 proxy is applied consistently, but the artifacts do not carry equal semantics.
 
+After a run completes, **Gerar laudo** is available in both the grid and the
+expanded analysis. It downloads a self-contained, printable HTML document for
+the selected target. The document includes the complete canonical result,
+its SHA-256 digest, frozen identities, all gates and metrics, and a prioritized
+engineering plan. It does not call a model or mutate the recorded run.
+
+For each measured resource disadvantage, the report keeps four claims separate:
+
+1. the arithmetic cost difference;
+2. the capability demonstrated by a gate, algorithm and test;
+3. the engineering trade-off inferred from those two observations;
+4. the controlled ablation still required before claiming that the capability
+   caused the complete cost difference.
+
+This distinction matters for rich JSON versus a raw line and for a ledger/index
+versus a fixed record log. Coexistence is not causality, and the report never
+turns a number of passed gates into a universal ROI score.
+
 There is deliberately no universal weighted score. Weights can conceal a
 missing mandatory capability, and storage artifacts do not all carry the same
 responsibilities.
@@ -113,7 +131,7 @@ extractor passes the same frozen gate.
 
 ## Runtime contract
 
-The server uses only Python's standard library and serves four local assets.
+The server uses only Python's standard library and serves local assets.
 It does not use a CDN, send telemetry or execute browser-provided shell text.
 Input is restricted to bounded integers, one benchmark may run at a time, and
 the generated fixture lives in a temporary directory.
@@ -131,6 +149,7 @@ Endpoints:
 | `GET /api/health` | liveness, stable server PID, start time and run state |
 | `GET /api/state` | current run snapshot for reload recovery |
 | `GET /api/events` | SSE phase and measurement events |
+| `GET /api/report?target=...` | download the completed run as an auditable HTML report |
 | `POST /api/run` | start one bounded benchmark run |
 
 ## Interpretation limits

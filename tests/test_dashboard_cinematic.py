@@ -50,6 +50,8 @@ def test_cinematic_dashboard_assets_are_served_without_external_media() -> None:
     assert 'id="review-panel"' in index
     assert 'id="show-grid"' in index
     assert 'id="show-review"' in index
+    assert index.count("data-report-download") == 2
+    assert index.count("Gerar laudo") == 2
     assert 'id="readiness-decision"' in index
     assert "oito gates independentes" in index
     assert 'id="ingest-boundary"' in index

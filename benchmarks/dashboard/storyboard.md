@@ -23,4 +23,5 @@
 - Sete seletores trocam a métrica exibida por fade curto.
 - O gráfico grande mantém os cinco pontos e a tabela mostra valor e posição de cada sistema.
 - `Ver grade` recupera os sete gráficos; `Ver análise` retorna ao gráfico ampliado sem nova coleta.
+- `Gerar laudo` permanece disponível nas duas leituras após a conclusão e baixa a evidência do alvo ativo.
 - A faixa superior mantém protocolo, gates e resultado do alvo à vista.

@@ -37,6 +37,14 @@ class RecordingRuntime:
         return "run-id"
 
 
+class ReportRuntime:
+    def __init__(self) -> None:
+        self.state: dict[str, object] = {"status": "idle", "result": None}
+
+    def snapshot(self) -> dict[str, object]:
+        return json.loads(json.dumps(self.state))
+
+
 def test_health_reports_stable_server_identity_and_run_state() -> None:
     runtime = DASHBOARD.DashboardRuntime(
         optmem_repo=Path("/tmp/optmem"), graphify_bin=Path("/tmp/graphify")
@@ -107,6 +115,71 @@ def test_run_endpoint_rejects_cross_origin_and_non_json_requests() -> None:
             content_type="application/json; charset=utf-8",
         ) == 202
         assert runtime.started == [{}]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_report_endpoint_fails_closed_then_downloads_completed_result(
+    monkeypatch,
+) -> None:
+    runtime = ReportRuntime()
+    server = DASHBOARD.DashboardHTTPServer(
+        ("127.0.0.1", 0), DASHBOARD._handler(runtime)
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+
+    def get(path: str) -> tuple[int, dict[str, str], bytes]:
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        connection.request("GET", path)
+        response = connection.getresponse()
+        body = response.read()
+        headers = dict(response.getheaders())
+        status = response.status
+        connection.close()
+        return status, headers, body
+
+    try:
+        status, _headers, body = get("/api/report")
+        assert status == 409
+        assert json.loads(body)["error"] == "a completed benchmark result is required"
+
+        runtime.state = {
+            "status": "complete",
+            "run_id": "run-id",
+            "result": {"schema": "result"},
+        }
+        monkeypatch.setattr(
+            DASHBOARD,
+            "_technical_report_document",
+            lambda result, *, target, run_id: (
+                b"<html>report</html>",
+                "laudo-tecnico-iris-memory.html",
+                "result-sha",
+            ),
+        )
+
+        invalid_status, _invalid_headers, _invalid_body = get(
+            "/api/report?target=unknown"
+        )
+        assert invalid_status == 422
+
+        status, headers, body = get("/api/report?target=iris_memory")
+        assert status == 200
+        assert body == b"<html>report</html>"
+        assert headers["Content-Type"] == "text/html; charset=utf-8"
+        assert headers["Content-Disposition"] == (
+            'attachment; filename="laudo-tecnico-iris-memory.html"'
+        )
+        assert headers["Cache-Control"] == "no-store"
+        assert headers["X-Content-Type-Options"] == "nosniff"
+        assert headers["X-IRIS-Result-SHA256"] == "result-sha"
+        assert headers["ETag"] == (
+            '"' + DASHBOARD.hashlib.sha256(body).hexdigest() + '"'
+        )
     finally:
         server.shutdown()
         server.server_close()

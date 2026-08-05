@@ -56,6 +56,7 @@ const ui = {
   liveTitle: document.querySelector("#live-title"),
   showGridButton: document.querySelector("#show-grid"),
   showReviewButton: document.querySelector("#show-review"),
+  reportButtons: [...document.querySelectorAll("[data-report-download]")],
   reviewPanel: document.querySelector("#review-panel"),
   metricTabs: [...document.querySelectorAll("[data-chart]")],
   analysisCard: document.querySelector("#analysis-card"),
@@ -84,6 +85,7 @@ const state = {
   activeMetric: charts[0].key,
   metricSwapTimer: null,
   panelMode: "live",
+  reportBusy: false,
 };
 
 function getPath(value, path) {
@@ -490,6 +492,11 @@ function render() {
   ui.livePanel.setAttribute("aria-hidden", String(visiblePanel !== "live"));
   ui.reviewPanel.setAttribute("aria-hidden", String(visiblePanel !== "review"));
   ui.showReviewButton.hidden = !completed;
+  for (const button of ui.reportButtons) {
+    button.hidden = !completed;
+    button.disabled = !completed || state.reportBusy;
+    button.textContent = state.reportBusy ? "Gerando…" : "Gerar laudo";
+  }
   ui.liveModeLabel.textContent = completed ? "RESULTADO EM GRADE" : "MEDIÇÕES AO VIVO";
   ui.liveTitle.textContent = completed ? "Todos os sinais gravados" : "Todos os sinais";
   ui.button.disabled = state.status === "running";
@@ -512,6 +519,7 @@ function completionMessage(result) {
 function resetForRun(config = null) {
   state.status = "running";
   state.panelMode = "live";
+  state.reportBusy = false;
   state.startedAt = new Date();
   state.series = [];
   state.result = null;
@@ -590,6 +598,38 @@ async function startBenchmark() {
   }
 }
 
+async function generateReport() {
+  if (state.status !== "complete" || !state.result || state.reportBusy) return;
+  state.reportBusy = true;
+  state.latestMessage = "Gerando laudo";
+  render();
+  try {
+    const response = await fetch(`/api/report?target=${encodeURIComponent(state.target)}`);
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      throw new Error(payload.error ?? `HTTP ${response.status}`);
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get("Content-Disposition") ?? "";
+    const match = disposition.match(/filename="([^"]+)"/i);
+    const filename = match?.[1] ?? `laudo-tecnico-${state.target}.html`;
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+    state.latestMessage = "Laudo gerado";
+  } catch (error) {
+    state.latestMessage = `Falha no laudo · ${error.message}`;
+  } finally {
+    state.reportBusy = false;
+    render();
+  }
+}
+
 function selectMetric(key) {
   if (key === state.activeMetric) return;
   window.clearTimeout(state.metricSwapTimer);
@@ -629,6 +669,7 @@ ui.showReviewButton.addEventListener("click", () => {
   state.panelMode = "review";
   render();
 });
+for (const button of ui.reportButtons) button.addEventListener("click", generateReport);
 for (const button of ui.targetButtons) {
   button.addEventListener("click", () => {
     if (state.status === "running") return;

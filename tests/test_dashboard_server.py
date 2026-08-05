@@ -786,6 +786,90 @@ def test_result_declares_proxy_audit_and_visual_interpolation() -> None:
     }
 
 
+def test_technical_report_explains_cost_return_and_causal_limits() -> None:
+    iris, optmem, graphify = _system_results()
+    config = {"events": 100, "graph_nodes": 100, "repeats": 3, "samples": 3}
+    result = DASHBOARD._assemble_result(
+        iris=iris,
+        optmem=optmem,
+        graphify=graphify,
+        provenance=_provenance(),
+        config=config,
+        elapsed_seconds=1.25,
+        series=_dashboard_series(
+            iris=iris,
+            optmem=optmem,
+            graphify=graphify,
+            config=config,
+        ),
+    )
+
+    body, filename, result_sha256 = DASHBOARD._technical_report_document(
+        result,
+        target="iris_memory",
+        run_id="run-evidence",
+    )
+    document = body.decode()
+    expected_hash = hashlib.sha256(
+        DASHBOARD.json.dumps(
+            result,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode()
+    ).hexdigest()
+
+    assert filename.startswith("laudo-tecnico-iris-memory-")
+    assert filename.endswith(".html")
+    assert result_sha256 == expected_hash
+    assert expected_hash in document
+    assert "Matriz custo × retorno" in document
+    assert "PROVA DE ALGORITMO" in document
+    causal_warning = (
+        "Capacidade comprovada; a causalidade custo → benefício ainda não foi provada."
+    )
+    assert causal_warning in document
+    assert "ABLAÇÃO EXIGIDA" in document
+    assert "Hᵢ = SHA-256" in document
+    assert "Contexto · recuperação exata" in document
+    assert "Contexto · consulta estrutural" in document
+    assert "Latência · recuperação exata" in document
+    assert "Armazenamento · bytes por evento" in document
+    assert "DIAGNÓSTICO" in document
+
+    repeated = DASHBOARD._technical_report_document(
+        result,
+        target="iris_memory",
+        run_id="run-evidence",
+    )
+    assert repeated == (body, filename, result_sha256)
+
+
+def test_technical_report_escapes_dynamic_evidence() -> None:
+    iris, optmem, graphify = _system_results()
+    provenance = _provenance()
+    provenance["iris_memory"]["commit"] = '</code><script>alert("x")</script>'
+    result = DASHBOARD._assemble_result(
+        iris=iris,
+        optmem=optmem,
+        graphify=graphify,
+        provenance=provenance,
+        config={"events": 100, "graph_nodes": 100, "repeats": 3},
+        elapsed_seconds=1.25,
+    )
+
+    body, _filename, _result_sha256 = DASHBOARD._technical_report_document(
+        result,
+        target="iris_memory",
+        run_id=None,
+    )
+    document = body.decode()
+
+    assert "<script>" not in document
+    assert "&lt;script&gt;" in document
+
+
 def test_query_runs_below_three_repeats_are_experimental_without_ranking() -> None:
     iris, optmem, graphify = _system_results()
     result = DASHBOARD._assemble_result(

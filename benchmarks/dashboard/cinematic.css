@@ -635,6 +635,15 @@ main {
   background: #191b31;
 }
 
+.panel-switch.report-action {
+  border-color: #5147ca;
+}
+
+.panel-switch:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+
 .system-legend {
   display: flex;
   gap: 18px;
