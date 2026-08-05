@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import importlib.util
 import json
+import math
 import os
 import queue
 import shutil
 import signal
 import socket
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -444,13 +447,30 @@ def _assemble_result(
     reduction_target = (
         100 * token_gap / iris_graph_tokens
         if iris_graph_tokens and token_gap is not None and token_gap > 0
-        else 0.0
+        else 0.0 if token_gap is not None else None
     )
 
     baseline_protocol, decision_eligibility = _dashboard_decision_eligibility(
         config=config,
         provenance=provenance,
     )
+    measurement_evidence = _measurement_evidence_audit(
+        series=series,
+        config=config,
+    )
+    if not measurement_evidence["valid"]:
+        decision_eligibility = {
+            **decision_eligibility,
+            "eligible": False,
+            "reasons": [
+                *decision_eligibility["reasons"],
+                "measurement_evidence_incomplete_or_invalid",
+            ],
+            "requires": [
+                *decision_eligibility["requires"],
+                "valid_per_point_observations_ci95_and_raw_output_hashes",
+            ],
+        }
     experimental = baseline_protocol["exploratory"]
     conclusion_eligible = decision_eligibility["eligible"]
     if experimental:
@@ -517,9 +537,10 @@ def _assemble_result(
                 MIN_QUERY_REPEATS_FOR_CONCLUSION
             ),
             "experimental": experimental,
-            "median_ci95_available": baseline_protocol[
-                "median_ci95_available"
-            ],
+            "median_ci95_available": (
+                baseline_protocol["median_ci95_available"]
+                and measurement_evidence["valid"]
+            ),
             "conclusion_eligible": conclusion_eligible,
             "ineligibility_reasons": decision_eligibility["reasons"],
         },
@@ -556,6 +577,7 @@ def _assemble_result(
                 "optmem_boundary": "official fresh CLI import process",
                 "diagnostic_not_universal_winner": True,
             },
+            "measurement_evidence": measurement_evidence,
         },
         "systems": systems,
         "benchmark_series": series or [],
@@ -565,9 +587,10 @@ def _assemble_result(
             "qualification": qualification,
             "decision": decision,
             "evidence_note": (
-                "The six original runtime probes are measured. Native structural "
-                "extraction was not executed: it is an architecture-readiness gate "
-                "from the frozen source audit."
+                "Seven runtime gates (durable ingest plus six operational "
+                "capabilities) are preserved with evidence at every point. Native "
+                "structural extraction is an architecture-readiness gate from the "
+                "SHA-256-bound frozen source audit, not a per-run extractor probe."
             ),
         },
         "token_efficiency": {
@@ -810,6 +833,174 @@ def _gate_point_evidence(
             for gate, evidence in system_details.items()
         }
         for system, system_details in details.items()
+    }
+
+
+def _finite_number(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _timing_evidence_errors(
+    data: dict[str, Any],
+    *,
+    expected_samples: int,
+    location: str,
+    require_raw_output: bool,
+) -> list[str]:
+    errors: list[str] = []
+    observations = data.get("observations_ms")
+    sample_count = data.get("sample_count")
+    if sample_count != expected_samples:
+        errors.append(f"{location}.sample_count")
+    if not isinstance(observations, list) or len(observations) != expected_samples:
+        errors.append(f"{location}.observations_ms")
+        finite_observations: list[float] = []
+    else:
+        finite_observations = [
+            float(value) for value in observations if _finite_number(value) and value >= 0
+        ]
+        if len(finite_observations) != expected_samples:
+            errors.append(f"{location}.observations_ms_finite")
+
+    median = data.get("median_ms")
+    p95 = data.get("p95_ms")
+    if not _finite_number(median) or median < 0:
+        errors.append(f"{location}.median_ms")
+    if not _finite_number(p95) or p95 < 0:
+        errors.append(f"{location}.p95_ms")
+    if len(finite_observations) == expected_samples:
+        expected_median = statistics.median(finite_observations)
+        expected_p95 = sorted(finite_observations)[
+            max(0, math.ceil(0.95 * expected_samples) - 1)
+        ]
+        if not _finite_number(median) or not math.isclose(
+            float(median), expected_median, rel_tol=1e-12, abs_tol=1e-12
+        ):
+            errors.append(f"{location}.median_mismatch")
+        if not _finite_number(p95) or not math.isclose(
+            float(p95), expected_p95, rel_tol=1e-12, abs_tol=1e-12
+        ):
+            errors.append(f"{location}.p95_mismatch")
+
+    interval = data.get("median_ci95_ms")
+    if expected_samples >= MIN_QUERY_REPEATS_FOR_CONCLUSION:
+        if not isinstance(interval, dict):
+            errors.append(f"{location}.median_ci95_ms")
+        else:
+            low = interval.get("low")
+            high = interval.get("high")
+            if (
+                not _finite_number(low)
+                or not _finite_number(high)
+                or not _finite_number(median)
+                or low > median
+                or median > high
+            ):
+                errors.append(f"{location}.median_ci95_bounds")
+
+    if require_raw_output:
+        raw_output = data.get("raw_output")
+        raw_digest = data.get("raw_output_sha256")
+        if not isinstance(raw_output, str) or not raw_output:
+            errors.append(f"{location}.raw_output")
+        elif not isinstance(raw_digest, str) or not hmac.compare_digest(
+            raw_digest,
+            hashlib.sha256(raw_output.encode()).hexdigest(),
+        ):
+            errors.append(f"{location}.raw_output_sha256")
+    return errors
+
+
+def _measurement_evidence_audit(
+    *, series: list[dict[str, Any]] | None, config: dict[str, int]
+) -> dict[str, Any]:
+    """Validate that every measured point really satisfies the public protocol."""
+
+    if series is None:
+        return {
+            "applicable": False,
+            "valid": True,
+            "errors": [],
+            "note": "single-result assembly; live dashboard runs always provide a series",
+        }
+
+    errors: list[str] = []
+    if not series:
+        errors.append("series.missing")
+    expected_queries = config["repeats"]
+    expected_ingests = max(MIN_QUERY_REPEATS_FOR_CONCLUSION, expected_queries)
+    query_tasks = {
+        "exact_event": ("iris_memory", "optmem"),
+        "structural_two_hop": ("iris_memory", "graphify"),
+    }
+    for point_index, point in enumerate(series, start=1):
+        prefix = f"point_{point_index}"
+        for task, systems in query_tasks.items():
+            for system in systems:
+                evidence = point.get("task_evidence", {}).get(task, {}).get(system)
+                if not isinstance(evidence, dict):
+                    errors.append(f"{prefix}.{task}.{system}.missing")
+                    continue
+                errors.extend(
+                    _timing_evidence_errors(
+                        evidence,
+                        expected_samples=expected_queries,
+                        location=f"{prefix}.{task}.{system}",
+                        require_raw_output=True,
+                    )
+                )
+        for system in ("iris_memory", "optmem"):
+            evidence = (
+                point.get("task_evidence", {})
+                .get("durable_ingest", {})
+                .get(system)
+            )
+            if not isinstance(evidence, dict):
+                errors.append(f"{prefix}.durable_ingest.{system}.missing")
+                continue
+            errors.extend(
+                _timing_evidence_errors(
+                    evidence,
+                    expected_samples=expected_ingests,
+                    location=f"{prefix}.durable_ingest.{system}",
+                    require_raw_output=False,
+                )
+            )
+
+        point_gates = point.get("independent_gates", {})
+        gate_evidence = point.get("gate_evidence", {})
+        for system, gates in point_gates.items():
+            for gate, passed in gates.items():
+                record = gate_evidence.get(system, {}).get(gate)
+                if not isinstance(record, dict) or record.get("passed") is not passed:
+                    errors.append(f"{prefix}.gate_evidence.{system}.{gate}")
+        for system in SYSTEM_LABELS:
+            bounded = (
+                gate_evidence.get(system, {})
+                .get("bounded_context", {})
+                .get("details", {})
+            )
+            raw_output = bounded.get("raw_output")
+            raw_digest = bounded.get("raw_output_sha256")
+            if not isinstance(raw_output, str) or not raw_output:
+                errors.append(f"{prefix}.bounded_context.{system}.raw_output")
+            elif not isinstance(raw_digest, str) or not hmac.compare_digest(
+                raw_digest,
+                hashlib.sha256(raw_output.encode()).hexdigest(),
+            ):
+                errors.append(f"{prefix}.bounded_context.{system}.raw_output_sha256")
+
+    return {
+        "applicable": True,
+        "valid": not errors,
+        "errors": sorted(set(errors)),
+        "expected_query_samples_per_point": expected_queries,
+        "expected_ingest_samples_per_point": expected_ingests,
+        "validated_points": len(series),
     }
 
 

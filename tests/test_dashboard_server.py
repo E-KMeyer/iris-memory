@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import copy
+import hashlib
 import importlib.util
 import sys
 from pathlib import Path
@@ -23,6 +25,26 @@ def _load_dashboard() -> ModuleType:
 DASHBOARD = _load_dashboard()
 
 
+def _timing_evidence(median_ms: float, raw_output: str | None = None) -> dict[str, Any]:
+    observations = [median_ms - 0.1, median_ms, median_ms + 0.1]
+    evidence: dict[str, Any] = {
+        "sample_count": 3,
+        "observations_ms": observations,
+        "median_ms": median_ms,
+        "median_ci95_ms": {
+            "low": observations[0],
+            "high": observations[-1],
+        },
+        "p95_ms": observations[-1],
+    }
+    if raw_output is not None:
+        evidence.update(
+            raw_output=raw_output,
+            raw_output_sha256=hashlib.sha256(raw_output.encode()).hexdigest(),
+        )
+    return evidence
+
+
 def _system_results() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     iris = {
         "event_ingest": {
@@ -31,11 +53,12 @@ def _system_results() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
             "items_per_second": 40000.0,
             "durable_ack": True,
             "query_ready_after_ingest": True,
+            **_timing_evidence(2.5),
         },
         "exact_retrieval": {
             "correct": True,
-            "median_ms": 4.2,
             "estimated_context_tokens": 24,
+            **_timing_evidence(4.2, "iris exact output"),
         },
         "temporal_retrieval": {
             "historical_correct": True,
@@ -44,13 +67,17 @@ def _system_results() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         "scope_isolation": {"cross_scope_leak": False},
         "graph_two_hop": {
             "correct": True,
-            "median_ms": 8.0,
             "estimated_context_tokens": 180,
+            **_timing_evidence(8.0, "iris structural output"),
         },
         "bounded_context": {
             "supported": True,
             "within_budget": True,
             "correct": True,
+            "raw_output": "iris bounded output",
+            "raw_output_sha256": hashlib.sha256(
+                b"iris bounded output"
+            ).hexdigest(),
         },
         "audited_redaction": {
             "payload_absent_from_retrieval": True,
@@ -68,16 +95,21 @@ def _system_results() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
             "items_per_second": 150000.0,
             "durable_ack": True,
             "query_ready_after_ingest": True,
+            **_timing_evidence(1.5),
         },
         "exact_retrieval": {
             "correct": True,
-            "median_ms": 3.1,
             "estimated_context_tokens": 17,
+            **_timing_evidence(3.1, "optmem exact output"),
         },
         "bounded_context": {
             "supported": True,
             "within_budget": True,
             "correct": True,
+            "raw_output": "optmem bounded output",
+            "raw_output_sha256": hashlib.sha256(
+                b"optmem bounded output"
+            ).hexdigest(),
         },
         "storage": {
             "bytes": 12000,
@@ -87,13 +119,17 @@ def _system_results() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     graphify = {
         "graph_two_hop": {
             "correct": True,
-            "median_ms": 31.0,
             "estimated_context_tokens": 118,
+            **_timing_evidence(31.0, "graphify structural output"),
         },
         "bounded_context": {
             "supported": True,
             "within_budget": True,
             "correct": True,
+            "raw_output": "graphify bounded output",
+            "raw_output_sha256": hashlib.sha256(
+                b"graphify bounded output"
+            ).hexdigest(),
         },
         "storage": {"graph_json_bytes": 9000},
     }
@@ -439,6 +475,75 @@ def test_result_summary_masks_an_incorrect_final_task_without_a_series() -> None
 
     assert result["token_efficiency"]["exact_event"]["iris_memory"] is None
     assert result["resource_views"]["exact_latency_ms"]["iris_memory"] is None
+
+
+def test_missing_structural_operand_keeps_reduction_target_unknown() -> None:
+    iris, optmem, graphify = _system_results()
+    graphify["graph_two_hop"]["correct"] = False
+
+    result = DASHBOARD._assemble_result(
+        iris=iris,
+        optmem=optmem,
+        graphify=graphify,
+        provenance=_provenance(),
+        config={"events": 100, "graph_nodes": 100, "repeats": 3},
+        elapsed_seconds=1.25,
+    )
+
+    assert result["token_efficiency"]["iris_structural_gap_tokens"] is None
+    assert result["token_efficiency"][
+        "iris_structural_reduction_target_percent"
+    ] is None
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    ["missing_ci", "short_observations", "wrong_count", "wrong_raw_hash", "gate_hash"],
+)
+def test_series_measurement_evidence_fails_closed(tamper: str) -> None:
+    iris, optmem, graphify = _system_results()
+    point = DASHBOARD._series_point(
+        iris=iris,
+        optmem=optmem,
+        graphify=graphify,
+        events=100,
+        graph_nodes=100,
+    )
+    point = copy.deepcopy(point)
+    exact = point["task_evidence"]["exact_event"]["iris_memory"]
+    if tamper == "missing_ci":
+        exact["median_ci95_ms"] = None
+    elif tamper == "short_observations":
+        exact["observations_ms"] = exact["observations_ms"][:-1]
+    elif tamper == "wrong_count":
+        exact["sample_count"] = 2
+    elif tamper == "wrong_raw_hash":
+        exact["raw_output"] += " tampered"
+    else:
+        bounded = point["gate_evidence"]["iris_memory"]["bounded_context"][
+            "details"
+        ]
+        bounded["raw_output"] += " tampered"
+
+    result = DASHBOARD._assemble_result(
+        iris=iris,
+        optmem=optmem,
+        graphify=graphify,
+        provenance=_provenance(),
+        config={"events": 100, "graph_nodes": 100, "repeats": 3},
+        elapsed_seconds=1.25,
+        series=[point],
+    )
+
+    protocol = result["measurement_protocol"]
+    audit = result["methodology"]["measurement_evidence"]
+    assert protocol["conclusion_eligible"] is False
+    assert protocol["median_ci95_available"] is False
+    assert "measurement_evidence_incomplete_or_invalid" in protocol[
+        "ineligibility_reasons"
+    ]
+    assert audit["valid"] is False
+    assert audit["errors"]
 
 
 def test_final_readiness_requires_every_measured_point_to_pass() -> None:

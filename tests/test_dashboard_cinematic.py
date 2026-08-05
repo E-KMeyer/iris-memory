@@ -48,6 +48,11 @@ def test_cinematic_dashboard_assets_are_served_without_external_media() -> None:
     assert 'id="target-selector"' in index
     assert 'id="live-panel"' in index
     assert 'id="review-panel"' in index
+    assert 'id="readiness-decision"' in index
+    assert "oito gates independentes" in index
+    assert 'id="ingest-boundary"' in index
+    assert "Ingestão diagnóstica" in index
+    assert "não é ranking universal" in index
     assert index.count('data-metric="') == 7
     assert index.count('role="tab"') == 7
     assert "https://" not in index

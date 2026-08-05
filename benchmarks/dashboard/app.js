@@ -125,6 +125,7 @@ function scaleText(sample, spec, { accessible = false } = {}) {
     if (accessible) return `${formatNumber(sample.events)} eventos / ${formatNumber(sample.graph_nodes)} nós`;
     return `${compactNumber(sample.events)} ev / ${compactNumber(sample.graph_nodes)} nós`;
   }
+  if (accessible) return `${formatNumber(sample[spec.xKey])} ${spec.xLabel}`;
   return compactNumber(sample[spec.xKey]);
 }
 
@@ -159,7 +160,12 @@ function measuredSegments(series, spec, system, xFor, yFor) {
   for (const [index, sample] of series.entries()) {
     const value = getPath(sample, spec.path)?.[system];
     if (Number.isFinite(value)) {
-      current.push({ x: xFor(index), y: yFor(value), value });
+      const point = { x: xFor(index), y: yFor(value), value };
+      if (current.length && point.x <= current.at(-1).x) {
+        segments.push(current);
+        current = [];
+      }
+      current.push(point);
     } else if (current.length) {
       segments.push(current);
       current = [];
@@ -218,19 +224,25 @@ function renderLineChart(spec, container, { large = false } = {}) {
   });
   const maximum = allValues.length ? Math.max(...allValues) : 1;
   const yMaximum = maximum * 1.1 || 1;
-  const xFor = (index) => plot.left + (index * (plot.right - plot.left)) / Math.max(1, series.length - 1);
+  const xValues = series.map((sample, index) => spec.dualScale ? index : sample[spec.xKey]);
+  const xMinimum = xValues.length ? Math.min(...xValues) : 0;
+  const xMaximum = xValues.length ? Math.max(...xValues) : 0;
+  const xFor = (index) => {
+    if (xMinimum === xMaximum) return (plot.left + plot.right) / 2;
+    return plot.left + ((xValues[index] - xMinimum) / (xMaximum - xMinimum)) * (plot.right - plot.left);
+  };
   const yFor = (value) => plot.bottom - (value / yMaximum) * (plot.bottom - plot.top);
   const svg = svgElement("svg", {
     class: `chart-svg${large ? " chart-svg-large" : ""}`,
     viewBox: `0 0 ${width} ${height}`,
     role: "img",
-    "aria-label": `${container.getAttribute("aria-label")}; ${series.length} pontos medidos`,
+    "aria-label": `${container.getAttribute("aria-label")}; ${series.length} pontos medidos; eixo ${spec.xLabel}`,
   });
 
   const latest = series.at(-1);
   const description = svgElement("desc");
   description.textContent = latest
-    ? `${spec.dualScale ? `Escalas: ${series.map((sample) => scaleText(sample, spec, { accessible: true })).join("; ")}. ` : ""}${SYSTEMS.map((system) => `${LABELS[system]} ${metricText(getPath(latest, spec.path)?.[system], spec)}`).join("; ")}`
+    ? `Escalas: ${series.map((sample) => scaleText(sample, spec, { accessible: true })).join("; ")}. ${SYSTEMS.map((system) => `${LABELS[system]} ${metricText(getPath(latest, spec.path)?.[system], spec)}`).join("; ")}`
     : "Nenhuma medição disponível.";
   svg.append(description);
 
@@ -268,13 +280,21 @@ function renderLineChart(spec, container, { large = false } = {}) {
   }
 
   if (series.length) {
-    const indexes = [...new Set([0, Math.floor((series.length - 1) / 2), series.length - 1])];
+    const uniqueIndexes = spec.dualScale
+      ? series.map((_, index) => index)
+      : [...new Map(series.map((sample, index) => [sample[spec.xKey], index])).values()];
+    const indexes = [...new Set([
+      uniqueIndexes[0],
+      uniqueIndexes[Math.floor((uniqueIndexes.length - 1) / 2)],
+      uniqueIndexes.at(-1),
+    ])];
     for (const index of indexes) {
+      const x = xFor(index);
       const label = svgElement("text", {
-        x: xFor(index),
+        x,
         y: plot.bottom + (large ? 24 : 17),
         class: "chart-tick-label",
-        "text-anchor": index === 0 ? "start" : index === series.length - 1 ? "end" : "middle",
+        "text-anchor": x === plot.left ? "start" : x === plot.right ? "end" : "middle",
       });
       label.textContent = scaleText(series[index], spec);
       svg.append(label);
