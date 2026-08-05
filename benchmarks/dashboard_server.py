@@ -439,7 +439,12 @@ def _assemble_result(
         }
     qualification = _qualification(gates)
     qualified = [name for name, value in qualification.items() if value["qualified"]]
-    closest = max(qualification, key=lambda name: qualification[name]["passed"])
+    top_coverage = max(value["passed"] for value in qualification.values())
+    coverage_leaders = [
+        name for name, value in qualification.items() if value["passed"] == top_coverage
+    ]
+    coverage_reference = coverage_leaders[0]
+    closest = coverage_reference if len(coverage_leaders) == 1 else None
 
     # Build the public summary from the same correctness-gated representation
     # used by the charts.  Callers that assemble a single result without a
@@ -558,16 +563,25 @@ def _assemble_result(
             ),
         }
     else:
+        if len(coverage_leaders) == 1:
+            coverage_detail = (
+                f"{SYSTEM_LABELS[closest]} teve a maior cobertura "
+                f"({top_coverage}/{qualification[closest]['required']})"
+            )
+        else:
+            labels = " e ".join(SYSTEM_LABELS[name] for name in coverage_leaders)
+            coverage_detail = (
+                f"A maior cobertura foi um empate entre {labels} "
+                f"({top_coverage}/{qualification[coverage_reference]['required']})"
+            )
         decision = {
             "status": "gap",
             "winner": None,
             "closest": closest,
+            "closest_candidates": coverage_leaders,
             "ranking": None,
             "headline": "Nenhum dos três é completo de forma independente",
-            "detail": (
-                "Iris Memory é o mais próximo, mas ainda depende de uma projeção "
-                "estrutural preexistente; falta extração estrutural nativa."
-            ),
+            "detail": f"{coverage_detail}; ainda faltam gates obrigatórios.",
         }
 
     return {
@@ -743,6 +757,9 @@ def _query_point_evidence(
             "observations_ms",
             "median_ms",
             "median_ci95_ms",
+            "median_ci95_method",
+            "median_ci95_resamples",
+            "median_ci95_seed",
             "p95_ms",
             "estimated_context_tokens",
             "raw_output",
@@ -774,6 +791,9 @@ def _ingest_point_evidence(
                 "observations_ms",
                 "median_ms",
                 "median_ci95_ms",
+                "median_ci95_method",
+                "median_ci95_resamples",
+                "median_ci95_seed",
                 "p95_ms",
             )
         },
@@ -954,6 +974,11 @@ def _timing_evidence_errors(
         else:
             low = interval.get("low")
             high = interval.get("high")
+            expected_interval = (
+                BASELINE._bootstrap_median_ci95(finite_observations)
+                if len(finite_observations) == expected_samples
+                else None
+            )
             if (
                 not _finite_number(low)
                 or not _finite_number(high)
@@ -962,6 +987,29 @@ def _timing_evidence_errors(
                 or median > high
             ):
                 errors.append(f"{location}.median_ci95_bounds")
+            elif expected_interval is None or not (
+                math.isclose(
+                    float(low),
+                    float(expected_interval["low"]),
+                    rel_tol=1e-12,
+                    abs_tol=1e-12,
+                )
+                and math.isclose(
+                    float(high),
+                    float(expected_interval["high"]),
+                    rel_tol=1e-12,
+                    abs_tol=1e-12,
+                )
+            ):
+                errors.append(f"{location}.median_ci95_mismatch")
+        if data.get("median_ci95_method") != (
+            "deterministic_nonparametric_percentile_bootstrap"
+        ):
+            errors.append(f"{location}.median_ci95_method")
+        if data.get("median_ci95_resamples") != BASELINE.BOOTSTRAP_RESAMPLES:
+            errors.append(f"{location}.median_ci95_resamples")
+        if data.get("median_ci95_seed") != BASELINE.STATISTICAL_BOOTSTRAP_SEED:
+            errors.append(f"{location}.median_ci95_seed")
 
     if require_raw_output:
         raw_output = data.get("raw_output")
@@ -974,6 +1022,218 @@ def _timing_evidence_errors(
         ):
             errors.append(f"{location}.raw_output_sha256")
     return errors
+
+
+def _metric_matches(actual: Any, expected: float | int | None) -> bool:
+    if expected is None:
+        return actual is None
+    return _finite_number(actual) and math.isclose(
+        float(actual), float(expected), rel_tol=1e-12, abs_tol=1e-12
+    )
+
+
+def _series_metric_errors(point: dict[str, Any], *, location: str) -> list[str]:
+    """Bind every public chart value to its qualified per-point evidence."""
+
+    errors: list[str] = []
+    task_evidence = point.get("task_evidence", {})
+    qualification = point.get("resource_qualification", {})
+    tokens = point.get("token_efficiency", {})
+    resources = point.get("resource_views", {})
+
+    query_lanes = {
+        "exact_event": {
+            "systems": ("iris_memory", "optmem"),
+            "latency_view": "exact_latency_ms",
+        },
+        "structural_two_hop": {
+            "systems": ("iris_memory", "graphify"),
+            "latency_view": "graph_latency_ms",
+        },
+    }
+    supported_by_lane = {
+        "exact_event": {"iris_memory", "optmem"},
+        "structural_two_hop": {"iris_memory", "graphify"},
+        "durable_ingest": {"iris_memory", "optmem"},
+    }
+    gate_by_lane = {
+        "exact_event": "exact_event_retrieval",
+        "structural_two_hop": "structural_two_hop",
+        "durable_ingest": "event_ingest",
+    }
+    for lane, supported in supported_by_lane.items():
+        for system in SYSTEM_LABELS:
+            evidence = task_evidence.get(lane, {}).get(system)
+            if lane == "durable_ingest" and isinstance(evidence, dict):
+                expected = BASELINE._ingest_qualifies(evidence)
+            elif lane != "durable_ingest" and isinstance(evidence, dict):
+                expected = evidence.get("correct") is True
+            else:
+                expected = False
+            if system not in supported:
+                expected = False
+            if qualification.get(lane, {}).get(system) is not expected:
+                errors.append(f"{location}.resource_qualification.{lane}.{system}")
+            if system in supported:
+                gate = gate_by_lane[lane]
+                if (
+                    point.get("independent_gates", {}).get(system, {}).get(gate)
+                    is not expected
+                ):
+                    errors.append(f"{location}.task_gate_binding.{lane}.{system}")
+                gate_details = (
+                    point.get("gate_evidence", {})
+                    .get(system, {})
+                    .get(gate, {})
+                    .get("details", {})
+                )
+                if isinstance(evidence, dict) and isinstance(gate_details, dict):
+                    shared_keys = {
+                        "correct",
+                        "items",
+                        "persisted_items",
+                        "durable_ack",
+                        "query_ready_after_ingest",
+                        "sample_count",
+                        "observations_ms",
+                        "median_ms",
+                        "median_ci95_ms",
+                        "p95_ms",
+                        "estimated_context_tokens",
+                        "raw_output_sha256",
+                    }
+                    if any(
+                        evidence.get(key) != gate_details.get(key)
+                        for key in shared_keys
+                        if key in evidence or key in gate_details
+                    ):
+                        errors.append(f"{location}.task_gate_evidence.{lane}.{system}")
+
+    for lane, specification in query_lanes.items():
+        for system in specification["systems"]:
+            evidence = task_evidence.get(lane, {}).get(system, {})
+            qualified = evidence.get("correct") is True
+            raw_output = evidence.get("raw_output")
+            expected_tokens = (
+                BASELINE._estimated_context_tokens(raw_output)
+                if qualified and isinstance(raw_output, str)
+                else None
+            )
+            if qualified and evidence.get("estimated_context_tokens") != expected_tokens:
+                errors.append(f"{location}.{lane}.{system}.context_proxy_evidence")
+            if not _metric_matches(
+                tokens.get(lane, {}).get(system), expected_tokens
+            ):
+                errors.append(f"{location}.token_efficiency.{lane}.{system}")
+            expected_latency = evidence.get("median_ms") if qualified else None
+            if not _metric_matches(
+                resources.get(specification["latency_view"], {}).get(system),
+                expected_latency,
+            ):
+                errors.append(
+                    f"{location}.resource_views.{specification['latency_view']}.{system}"
+                )
+
+    unsupported_metrics = (
+        ("token_efficiency", "exact_event", "graphify"),
+        ("token_efficiency", "structural_two_hop", "optmem"),
+        ("resource_views", "exact_latency_ms", "graphify"),
+        ("resource_views", "graph_latency_ms", "optmem"),
+        ("resource_views", "ingest_items_per_second", "graphify"),
+        ("resource_views", "event_storage_bytes_per_item", "graphify"),
+    )
+    roots = {"token_efficiency": tokens, "resource_views": resources}
+    for root, lane, system in unsupported_metrics:
+        if roots[root].get(lane, {}).get(system) is not None:
+            errors.append(f"{location}.{root}.{lane}.{system}")
+
+    ingest_evidence = task_evidence.get("durable_ingest", {})
+    for system in ("iris_memory", "optmem"):
+        evidence = ingest_evidence.get(system, {})
+        qualified = BASELINE._ingest_qualifies(evidence)
+        median_ms = evidence.get("median_ms")
+        items = evidence.get("items")
+        expected_throughput = (
+            items * 1_000 / median_ms
+            if qualified
+            and isinstance(items, int)
+            and not isinstance(items, bool)
+            and _finite_number(median_ms)
+            and median_ms > 0
+            else None
+        )
+        if evidence.get("items") != point.get("events"):
+            errors.append(f"{location}.durable_ingest.{system}.items")
+        if not _metric_matches(
+            resources.get("ingest_items_per_second", {}).get(system),
+            expected_throughput,
+        ):
+            errors.append(
+                f"{location}.resource_views.ingest_items_per_second.{system}"
+            )
+        expected_per_item = (
+            evidence.get("storage_bytes_per_item") if qualified else None
+        )
+        if not _metric_matches(
+            resources.get("event_storage_bytes_per_item", {}).get(system),
+            expected_per_item,
+        ):
+            errors.append(
+                f"{location}.resource_views.event_storage_bytes_per_item.{system}"
+            )
+        expected_artifact = (
+            evidence.get("artifact_storage_bytes") if qualified else None
+        )
+        if not _metric_matches(
+            resources.get("artifact_storage_bytes", {}).get(system),
+            expected_artifact,
+        ):
+            errors.append(f"{location}.resource_views.artifact_storage_bytes.{system}")
+
+    graph_evidence = task_evidence.get("structural_two_hop", {}).get(
+        "graphify", {}
+    )
+    expected_graph_artifact = (
+        graph_evidence.get("artifact_storage_bytes")
+        if graph_evidence.get("correct") is True
+        else None
+    )
+    if not _metric_matches(
+        resources.get("artifact_storage_bytes", {}).get("graphify"),
+        expected_graph_artifact,
+    ):
+        errors.append(f"{location}.resource_views.artifact_storage_bytes.graphify")
+    return errors
+
+
+def _gate_pass_from_evidence(
+    *, system: str, gate: str, details: dict[str, Any]
+) -> bool:
+    if gate == "event_ingest":
+        return system != "graphify" and BASELINE._ingest_qualifies(details)
+    if gate == "exact_event_retrieval":
+        return system != "graphify" and details.get("correct") is True
+    if gate == "temporal_truth":
+        return (
+            system == "iris_memory"
+            and details.get("historical_correct") is True
+            and details.get("current_correct") is True
+        )
+    if gate == "scope_isolation":
+        return system == "iris_memory" and details.get("cross_scope_leak") is False
+    if gate == "native_structural_extraction":
+        return system == "graphify"
+    if gate == "structural_two_hop":
+        return system in {"iris_memory", "graphify"} and details.get("correct") is True
+    if gate == "bounded_context":
+        return details.get("correct") is True
+    if gate == "audited_redaction":
+        return (
+            system == "iris_memory"
+            and details.get("payload_absent_from_retrieval") is True
+            and details.get("chain_valid") is True
+        )
+    return False
 
 
 def _measurement_evidence_audit(
@@ -1043,11 +1303,23 @@ def _measurement_evidence_audit(
 
         point_gates = point.get("independent_gates", {})
         gate_evidence = point.get("gate_evidence", {})
-        for system, gates in point_gates.items():
-            for gate, passed in gates.items():
+        for system in SYSTEM_LABELS:
+            for gate in INDEPENDENT_GATE_LABELS:
                 record = gate_evidence.get(system, {}).get(gate)
-                if not isinstance(record, dict) or record.get("passed") is not passed:
+                details = record.get("details") if isinstance(record, dict) else None
+                if not isinstance(details, dict):
                     errors.append(f"{prefix}.gate_evidence.{system}.{gate}")
+                    continue
+                expected_pass = _gate_pass_from_evidence(
+                    system=system,
+                    gate=gate,
+                    details=details,
+                )
+                if (
+                    record.get("passed") is not expected_pass
+                    or point_gates.get(system, {}).get(gate) is not expected_pass
+                ):
+                    errors.append(f"{prefix}.gate_binding.{system}.{gate}")
         for system in SYSTEM_LABELS:
             bounded = (
                 gate_evidence.get(system, {})
@@ -1063,6 +1335,7 @@ def _measurement_evidence_audit(
                 hashlib.sha256(raw_output.encode()).hexdigest(),
             ):
                 errors.append(f"{prefix}.bounded_context.{system}.raw_output_sha256")
+        errors.extend(_series_metric_errors(point, location=prefix))
 
     return {
         "applicable": True,

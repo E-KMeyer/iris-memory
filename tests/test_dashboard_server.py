@@ -23,18 +23,24 @@ def _load_dashboard() -> ModuleType:
 
 
 DASHBOARD = _load_dashboard()
+IRIS_EXACT_OUTPUT = "i" * 84
+OPTMEM_EXACT_OUTPUT = "o" * 59
+IRIS_STRUCTURAL_OUTPUT = "s" * 630
+GRAPHIFY_STRUCTURAL_OUTPUT = "g" * 413
 
 
 def _timing_evidence(median_ms: float, raw_output: str | None = None) -> dict[str, Any]:
-    observations = [median_ms - 0.1, median_ms, median_ms + 0.1]
+    delta = median_ms * 0.05
+    observations = [median_ms - delta, median_ms, median_ms + delta]
+    interval = DASHBOARD.BASELINE._bootstrap_median_ci95(observations)
     evidence: dict[str, Any] = {
         "sample_count": 3,
         "observations_ms": observations,
         "median_ms": median_ms,
-        "median_ci95_ms": {
-            "low": observations[0],
-            "high": observations[-1],
-        },
+        "median_ci95_ms": interval,
+        "median_ci95_method": "deterministic_nonparametric_percentile_bootstrap",
+        "median_ci95_resamples": DASHBOARD.BASELINE.BOOTSTRAP_RESAMPLES,
+        "median_ci95_seed": DASHBOARD.BASELINE.STATISTICAL_BOOTSTRAP_SEED,
         "p95_ms": observations[-1],
     }
     if raw_output is not None:
@@ -57,8 +63,10 @@ def _system_results() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         },
         "exact_retrieval": {
             "correct": True,
-            "estimated_context_tokens": 24,
-            **_timing_evidence(4.2, "iris exact output"),
+            "estimated_context_tokens": DASHBOARD.BASELINE._estimated_context_tokens(
+                IRIS_EXACT_OUTPUT
+            ),
+            **_timing_evidence(4.2, IRIS_EXACT_OUTPUT),
         },
         "temporal_retrieval": {
             "historical_correct": True,
@@ -67,8 +75,10 @@ def _system_results() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         "scope_isolation": {"cross_scope_leak": False},
         "graph_two_hop": {
             "correct": True,
-            "estimated_context_tokens": 180,
-            **_timing_evidence(8.0, "iris structural output"),
+            "estimated_context_tokens": DASHBOARD.BASELINE._estimated_context_tokens(
+                IRIS_STRUCTURAL_OUTPUT
+            ),
+            **_timing_evidence(8.0, IRIS_STRUCTURAL_OUTPUT),
         },
         "bounded_context": {
             "supported": True,
@@ -92,15 +102,17 @@ def _system_results() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         "event_ingest": {
             "items": 100,
             "persisted_items": 100,
-            "items_per_second": 150000.0,
+            "items_per_second": 100 * 1_000 / 1.5,
             "durable_ack": True,
             "query_ready_after_ingest": True,
             **_timing_evidence(1.5),
         },
         "exact_retrieval": {
             "correct": True,
-            "estimated_context_tokens": 17,
-            **_timing_evidence(3.1, "optmem exact output"),
+            "estimated_context_tokens": DASHBOARD.BASELINE._estimated_context_tokens(
+                OPTMEM_EXACT_OUTPUT
+            ),
+            **_timing_evidence(3.1, OPTMEM_EXACT_OUTPUT),
         },
         "bounded_context": {
             "supported": True,
@@ -119,8 +131,10 @@ def _system_results() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     graphify = {
         "graph_two_hop": {
             "correct": True,
-            "estimated_context_tokens": 118,
-            **_timing_evidence(31.0, "graphify structural output"),
+            "estimated_context_tokens": DASHBOARD.BASELINE._estimated_context_tokens(
+                GRAPHIFY_STRUCTURAL_OUTPUT
+            ),
+            **_timing_evidence(31.0, GRAPHIFY_STRUCTURAL_OUTPUT),
         },
         "bounded_context": {
             "supported": True,
@@ -143,16 +157,35 @@ def _dashboard_series(
     graphify: dict[str, Any],
     config: dict[str, int],
 ) -> list[dict[str, Any]]:
-    return [
-        DASHBOARD._series_point(
-            iris=iris,
-            optmem=optmem,
-            graphify=graphify,
-            events=events,
-            graph_nodes=graph_nodes,
+    series: list[dict[str, Any]] = []
+    for events, graph_nodes in DASHBOARD._paired_sweep(config):
+        iris_point = copy.deepcopy(iris)
+        optmem_point = copy.deepcopy(optmem)
+        graphify_point = copy.deepcopy(graphify)
+        for system, throughput in (
+            (iris_point, 40_000.0),
+            (optmem_point, 150_000.0),
+        ):
+            median_ms = events * 1_000 / throughput
+            system["event_ingest"].update(
+                items=events,
+                persisted_items=events,
+                items_per_second=throughput,
+                **_timing_evidence(median_ms),
+            )
+        iris_point["storage"]["bytes"] = 300 * events
+        optmem_point["storage"]["bytes"] = 120 * events
+        graphify_point["storage"]["graph_json_bytes"] = 90 * graph_nodes
+        series.append(
+            DASHBOARD._series_point(
+                iris=iris_point,
+                optmem=optmem_point,
+                graphify=graphify_point,
+                events=events,
+                graph_nodes=graph_nodes,
+            )
         )
-        for events, graph_nodes in DASHBOARD._paired_sweep(config)
-    ]
+    return series
 
 
 def _provenance(*, reproducible: bool = True) -> dict[str, Any]:
@@ -402,6 +435,32 @@ def test_independent_qualification_does_not_hide_native_extraction_gap() -> None
     assert result["measurement_protocol"]["conclusion_eligible"] is True
 
 
+def test_gap_detail_uses_actual_coverage_leaders() -> None:
+    iris, optmem, graphify = _system_results()
+    iris["event_ingest"]["persisted_items"] = 99
+    iris["exact_retrieval"]["correct"] = False
+    iris["temporal_retrieval"]["historical_correct"] = False
+    iris["scope_isolation"]["cross_scope_leak"] = True
+    iris["graph_two_hop"]["correct"] = False
+    iris["bounded_context"]["correct"] = False
+    iris["audited_redaction"]["chain_valid"] = False
+
+    result = DASHBOARD._assemble_result(
+        iris=iris,
+        optmem=optmem,
+        graphify=graphify,
+        provenance=_provenance(),
+        config={"events": 100, "graph_nodes": 100, "repeats": 3},
+        elapsed_seconds=1.25,
+    )
+
+    decision = result["independent_readiness"]["decision"]
+    assert decision["closest"] is None
+    assert decision["closest_candidates"] == ["optmem", "graphify"]
+    assert "OptMem e Graphify" in decision["detail"]
+    assert "Iris Memory é o mais próximo" not in decision["detail"]
+
+
 def test_event_ingest_gate_rejects_partial_persistence() -> None:
     iris, optmem, graphify = _system_results()
     iris["event_ingest"]["persisted_items"] = 99
@@ -519,6 +578,7 @@ def test_missing_structural_operand_keeps_reduction_target_unknown() -> None:
     "tamper",
     [
         "missing_ci",
+        "wrong_ci_bounds",
         "short_observations",
         "wrong_count",
         "wrong_raw_hash",
@@ -526,6 +586,12 @@ def test_missing_structural_operand_keeps_reduction_target_unknown() -> None:
         "truncated_series",
         "duplicate_scale",
         "wrong_scale",
+        "wrong_metric_latency",
+        "wrong_metric_tokens",
+        "wrong_metric_throughput",
+        "wrong_resource_qualification",
+        "wrong_storage",
+        "wrong_gate_binding",
     ],
 )
 def test_series_measurement_evidence_fails_closed(tamper: str) -> None:
@@ -542,6 +608,11 @@ def test_series_measurement_evidence_fails_closed(tamper: str) -> None:
     exact = point["task_evidence"]["exact_event"]["iris_memory"]
     if tamper == "missing_ci":
         exact["median_ci95_ms"] = None
+    elif tamper == "wrong_ci_bounds":
+        exact["median_ci95_ms"] = {
+            "low": exact["median_ms"] - 0.01,
+            "high": exact["median_ms"] + 0.01,
+        }
     elif tamper == "short_observations":
         exact["observations_ms"] = exact["observations_ms"][:-1]
     elif tamper == "wrong_count":
@@ -557,8 +628,21 @@ def test_series_measurement_evidence_fails_closed(tamper: str) -> None:
         series.pop()
     elif tamper == "duplicate_scale":
         series[1]["events"] = series[0]["events"]
-    else:
+    elif tamper == "wrong_scale":
         series[1]["graph_nodes"] += 1
+    elif tamper == "wrong_metric_latency":
+        point["resource_views"]["exact_latency_ms"]["iris_memory"] = 0.001
+    elif tamper == "wrong_metric_tokens":
+        point["token_efficiency"]["exact_event"]["iris_memory"] = 1
+    elif tamper == "wrong_metric_throughput":
+        point["resource_views"]["ingest_items_per_second"]["iris_memory"] *= 2
+    elif tamper == "wrong_resource_qualification":
+        point["resource_qualification"]["exact_event"]["iris_memory"] = False
+    elif tamper == "wrong_storage":
+        point["resource_views"]["event_storage_bytes_per_item"]["iris_memory"] = 1
+    else:
+        point["independent_gates"]["iris_memory"]["temporal_truth"] = False
+        point["gate_evidence"]["iris_memory"]["temporal_truth"]["passed"] = False
 
     result = DASHBOARD._assemble_result(
         iris=iris,
@@ -582,6 +666,30 @@ def test_series_measurement_evidence_fails_closed(tamper: str) -> None:
     decision = result["independent_readiness"]["decision"]
     assert decision["status"] == "invalid_evidence"
     assert "proveniência" not in decision["headline"].lower()
+
+
+def test_complete_series_evidence_is_decision_eligible() -> None:
+    iris, optmem, graphify = _system_results()
+    config = {"events": 100, "graph_nodes": 100, "repeats": 3, "samples": 3}
+    series = _dashboard_series(
+        iris=iris,
+        optmem=optmem,
+        graphify=graphify,
+        config=config,
+    )
+
+    result = DASHBOARD._assemble_result(
+        iris=iris,
+        optmem=optmem,
+        graphify=graphify,
+        provenance=_provenance(),
+        config=config,
+        elapsed_seconds=1.25,
+        series=series,
+    )
+
+    assert result["methodology"]["measurement_evidence"]["valid"] is True
+    assert result["measurement_protocol"]["conclusion_eligible"] is True
 
 
 def test_final_readiness_requires_every_measured_point_to_pass() -> None:
