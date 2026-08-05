@@ -136,6 +136,25 @@ def _system_results() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     return iris, optmem, graphify
 
 
+def _dashboard_series(
+    *,
+    iris: dict[str, Any],
+    optmem: dict[str, Any],
+    graphify: dict[str, Any],
+    config: dict[str, int],
+) -> list[dict[str, Any]]:
+    return [
+        DASHBOARD._series_point(
+            iris=iris,
+            optmem=optmem,
+            graphify=graphify,
+            events=events,
+            graph_nodes=graph_nodes,
+        )
+        for events, graph_nodes in DASHBOARD._paired_sweep(config)
+    ]
+
+
 def _provenance(*, reproducible: bool = True) -> dict[str, Any]:
     return {
         "iris_memory": {
@@ -530,7 +549,7 @@ def test_series_measurement_evidence_fails_closed(tamper: str) -> None:
         optmem=optmem,
         graphify=graphify,
         provenance=_provenance(),
-        config={"events": 100, "graph_nodes": 100, "repeats": 3},
+        config={"events": 100, "graph_nodes": 100, "repeats": 3, "samples": 2},
         elapsed_seconds=1.25,
         series=[point],
     )
@@ -562,7 +581,7 @@ def test_final_readiness_requires_every_measured_point_to_pass() -> None:
         optmem=optmem,
         graphify=graphify,
         provenance=_provenance(),
-        config={"events": 100, "graph_nodes": 100, "repeats": 3},
+        config={"events": 100, "graph_nodes": 100, "repeats": 3, "samples": 2},
         elapsed_seconds=1.25,
         series=[earlier],
     )

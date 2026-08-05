@@ -14,8 +14,8 @@ const COLORS = {
 const SVG_NS = "http://www.w3.org/2000/svg";
 const OUTCOME_LABELS = {
   pending: "—",
-  frontier: "MELHOR MEDIDO",
-  measured: "VALOR MEDIDO",
+  frontier: "VENCE",
+  measured: "PERDE",
   unsupported: "N/D",
   ineligible: "INELEGÍVEL",
   diagnostic: "DIAGNÓSTICO",

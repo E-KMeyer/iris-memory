@@ -213,7 +213,8 @@ button {
 }
 
 .target-selector button[data-selected="true"][data-outcome="measured"] i {
-  background: var(--iris-bright);
+  background: var(--loss);
+  box-shadow: 0 0 8px rgb(255 93 112 / 40%);
 }
 
 .target-selector button[data-selected="true"][data-outcome="ineligible"] i,
@@ -387,6 +388,7 @@ main {
 
 .readiness-decision[data-status="gap"] > span,
 .readiness-decision[data-status="experimental"] > span,
+.readiness-decision[data-status="invalid_evidence"] > span,
 .readiness-decision[data-status="unreproducible"] > span {
   border-color: rgb(255 180 84 / 42%);
   color: var(--warning);
@@ -536,7 +538,7 @@ main {
 }
 
 .target-result[data-outcome="measured"] {
-  border-left-color: var(--iris-bright);
+  border-left-color: var(--loss);
 }
 
 .target-result[data-outcome="ineligible"],
@@ -988,7 +990,7 @@ main {
 }
 
 .metric-metadata dd[data-outcome="measured"] {
-  color: var(--text);
+  color: var(--loss);
 }
 
 .metric-metadata dd[data-outcome="ineligible"],

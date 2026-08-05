@@ -185,6 +185,28 @@ def _sweep_values(maximum: int, *, minimum: int, samples: int) -> list[int]:
     return list(dict.fromkeys(values))
 
 
+def _paired_sweep(config: dict[str, int]) -> list[tuple[int, int]]:
+    """Return the exact event/node coordinates a dashboard run must measure."""
+
+    event_points = _sweep_values(
+        config["events"], minimum=10, samples=config["samples"]
+    )
+    graph_points = _sweep_values(
+        config["graph_nodes"], minimum=3, samples=config["samples"]
+    )
+    point_count = max(len(event_points), len(graph_points))
+    if point_count > 1:
+        event_points = [
+            event_points[round(index * (len(event_points) - 1) / (point_count - 1))]
+            for index in range(point_count)
+        ]
+        graph_points = [
+            graph_points[round(index * (len(graph_points) - 1) / (point_count - 1))]
+            for index in range(point_count)
+        ]
+    return list(zip(event_points, graph_points, strict=True))
+
+
 def _independent_gates(
     iris: dict[str, Any], optmem: dict[str, Any], graphify: dict[str, Any]
 ) -> dict[str, dict[str, bool]]:
@@ -487,16 +509,40 @@ def _assemble_result(
             ),
         }
     elif not conclusion_eligible:
+        measurement_invalid = (
+            "measurement_evidence_incomplete_or_invalid"
+            in decision_eligibility["reasons"]
+        )
+        provenance_invalid = any(
+            reason != "measurement_evidence_incomplete_or_invalid"
+            for reason in decision_eligibility["reasons"]
+        )
+        if measurement_invalid and provenance_invalid:
+            detail = (
+                "A evidência por ponto e a proveniência da execução falharam nos "
+                "requisitos publicados; nenhum ranking foi emitido."
+            )
+        elif measurement_invalid:
+            detail = (
+                "A série não contém todas as cargas, observações, IC95 e hashes "
+                "exigidos pelo protocolo; nenhum ranking foi emitido."
+            )
+        else:
+            detail = (
+                "A amostragem é suficiente, mas a execução não está ligada a "
+                "fontes limpas e reproduzíveis; nenhum ranking foi emitido."
+            )
         decision = {
-            "status": "unreproducible",
+            "status": "invalid_evidence" if measurement_invalid else "unreproducible",
             "winner": None,
             "closest": None,
             "ranking": None,
-            "headline": "DIAGNÓSTICO — proveniência inelegível",
-            "detail": (
-                "A amostragem é suficiente, mas a execução não está ligada a "
-                "fontes limpas e reproduzíveis; nenhum ranking foi emitido."
+            "headline": (
+                "INELEGÍVEL — evidência de medição inválida"
+                if measurement_invalid
+                else "DIAGNÓSTICO — proveniência inelegível"
             ),
+            "detail": detail,
         }
     elif qualified:
         decision = {
@@ -929,8 +975,9 @@ def _measurement_evidence_audit(
         }
 
     errors: list[str] = []
-    if not series:
-        errors.append("series.missing")
+    expected_points = _paired_sweep(config)
+    if len(series) != len(expected_points):
+        errors.append("series.length")
     expected_queries = config["repeats"]
     expected_ingests = max(MIN_QUERY_REPEATS_FOR_CONCLUSION, expected_queries)
     query_tasks = {
@@ -939,6 +986,14 @@ def _measurement_evidence_audit(
     }
     for point_index, point in enumerate(series, start=1):
         prefix = f"point_{point_index}"
+        if point_index <= len(expected_points):
+            expected_events, expected_graph_nodes = expected_points[point_index - 1]
+            if point.get("events") != expected_events:
+                errors.append(f"{prefix}.events")
+            if point.get("graph_nodes") != expected_graph_nodes:
+                errors.append(f"{prefix}.graph_nodes")
+        else:
+            errors.append(f"{prefix}.unexpected")
         for task, systems in query_tasks.items():
             for system in systems:
                 evidence = point.get("task_evidence", {}).get(task, {}).get(system)
@@ -1176,22 +1231,8 @@ def _run_comparison(
         graphify_bin=graphify_bin,
     )
     started = time.perf_counter()
-    event_points = _sweep_values(
-        config["events"], minimum=10, samples=config["samples"]
-    )
-    graph_points = _sweep_values(
-        config["graph_nodes"], minimum=3, samples=config["samples"]
-    )
-    point_count = max(len(event_points), len(graph_points))
-    if point_count > 1:
-        event_points = [
-            event_points[round(index * (len(event_points) - 1) / (point_count - 1))]
-            for index in range(point_count)
-        ]
-        graph_points = [
-            graph_points[round(index * (len(graph_points) - 1) / (point_count - 1))]
-            for index in range(point_count)
-        ]
+    sweep = _paired_sweep(config)
+    point_count = len(sweep)
     series: list[dict[str, Any]] = []
 
     with tempfile.TemporaryDirectory(prefix="iris-dashboard-") as temporary:
@@ -1202,7 +1243,7 @@ def _run_comparison(
             f"{config['events']:,} eventos e {config['graph_nodes']:,} nós",
         )
         for index, (event_count, graph_count) in enumerate(
-            zip(event_points, graph_points, strict=True), start=1
+            sweep, start=1
         ):
             graph_path = root / f"synthetic-graph-{index}.json"
             BASELINE._make_graph(graph_path, graph_count)
