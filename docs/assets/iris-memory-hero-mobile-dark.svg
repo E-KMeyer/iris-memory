@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="570" viewBox="0 0 360 570" role="img" aria-labelledby="title desc">
+  <title id="title">Iris Memory mobile evidence flow</title>
+  <desc id="desc">An agent event separates an immutable envelope from a redactable payload. Search and summaries use payload data, facts link to source events, and external Graphify JSON feeds the graph projection.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#68728a"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="358" height="568" rx="18" fill="#070914" stroke="#252c3e" stroke-width="2"/>
+  <circle cx="326" cy="44" r="80" fill="#6556ff" opacity="0.10"/>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <text x="20" y="29" fill="#9187ff" font-size="10.5" font-weight="700" letter-spacing="1.6">IRIS MEMORY / EVIDENCE FLOW</text>
+    <text x="20" y="60" fill="#f2f4fb" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="21" font-weight="750">Evidence stays. Lenses evolve.</text>
+    <text x="20" y="84" fill="#a3acc0" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="12">Canonical · private · derived views</text>
+
+    <rect x="105" y="104" width="150" height="48" rx="9" fill="#101525" stroke="#14d9ef"/>
+    <circle cx="126" cy="128" r="6" fill="#14d9ef"/>
+    <text x="143" y="133" fill="#f2f4fb" font-size="14" font-weight="700">AGENT EVENT</text>
+
+    <path d="M 180 153 V 166 M 180 166 H 94 V 174 M 180 166 H 266 V 174" fill="none" stroke="#68728a" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+    <rect x="12" y="180" width="164" height="62" rx="10" fill="#101525" stroke="#6556ff" stroke-width="2"/>
+    <text x="24" y="207" fill="#f2f4fb" font-size="12.5" font-weight="700">IMMUTABLE ENVELOPE</text>
+    <text x="24" y="228" fill="#9187ff" font-size="10.5">ordered · SHA-256</text>
+
+    <rect x="184" y="180" width="164" height="62" rx="10" fill="#0b0f1c" stroke="#394158"/>
+    <text x="198" y="207" fill="#f2f4fb" font-size="12.5" font-weight="700">PRIVATE PAYLOAD</text>
+    <text x="198" y="228" fill="#a3acc0" font-size="10.5">redactable text</text>
+
+    <rect x="12" y="270" width="336" height="248" rx="12" fill="#0b0f1c" stroke="#252c3e"/>
+    <text x="26" y="293" fill="#a3acc0" font-size="10.5" font-weight="700" letter-spacing="1.4">DERIVED / SUBSYSTEM-SPECIFIC</text>
+
+    <g font-weight="700">
+      <rect x="24" y="304" width="150" height="58" rx="8" fill="#101525" stroke="#5147ca"/>
+      <text x="99" y="329" text-anchor="middle" fill="#f2f4fb" font-size="14">FTS5 / BM25</text>
+      <text x="99" y="350" text-anchor="middle" fill="#a3acc0" font-size="11" font-weight="400">FROM PAYLOAD</text>
+
+      <rect x="186" y="304" width="150" height="58" rx="8" fill="#101525" stroke="#5147ca"/>
+      <text x="261" y="329" text-anchor="middle" fill="#f2f4fb" font-size="14">TEMPORAL FACTS</text>
+      <text x="261" y="350" text-anchor="middle" fill="#a3acc0" font-size="11" font-weight="400">EVENT-LINKED</text>
+
+      <rect x="24" y="374" width="150" height="58" rx="8" fill="#101525" stroke="#176777"/>
+      <text x="99" y="399" text-anchor="middle" fill="#f2f4fb" font-size="14">GRAPH</text>
+      <text x="99" y="420" text-anchor="middle" fill="#a3acc0" font-size="11" font-weight="400">GRAPHIFY JSON</text>
+
+      <rect x="186" y="374" width="150" height="58" rx="8" fill="#101525" stroke="#176777"/>
+      <text x="261" y="399" text-anchor="middle" fill="#f2f4fb" font-size="14">SUMMARY CACHE</text>
+      <text x="261" y="420" text-anchor="middle" fill="#a3acc0" font-size="11" font-weight="400">FROM PAYLOAD</text>
+    </g>
+
+    <text x="99" y="469" text-anchor="middle" fill="#14d9ef" font-size="11" font-weight="700">Graphify graph.json</text>
+    <path d="M 99 454 V 438" fill="none" stroke="#14d9ef" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#arrow)"/>
+    <text x="180" y="499" text-anchor="middle" fill="#a3acc0" font-size="10.5">RETRIEVE · FUSE · CITE · FIT BUDGET</text>
+
+    <circle cx="22" cy="548" r="4" fill="#35d07f"/>
+    <text x="34" y="553" fill="#a3acc0" font-size="10.5">LOCAL · NO DEFAULT MODEL / NETWORK / CLOUD</text>
+  </g>
+</svg>
