@@ -46,6 +46,16 @@ The 131 tests cover, among other regressions:
 - dashboard SSE/HTTP behavior, cross-origin and media-type rejection, and
   PID-to-health-port lifecycle safety.
 
+The exact published tree at commit
+`a521913886e3de0183764e05764762f71e05a4f2` also passed the full
+[GitHub Actions run 31048843186](https://github.com/E-KMeyer/iris-memory/actions/runs/31048843186):
+the package job and all six test jobs across Windows, Ubuntu and macOS on
+Python 3.10 and 3.14. A Windows-only failure in predecessor commits was traced
+to probing a PID with `os.kill(pid, 0)` before establishing a trusted `/proc`
+identity. The final implementation fails closed before that probe, and its
+regression test requires that no signal is attempted when identity is
+unavailable.
+
 ## Decision-grade comparison artifacts
 
 The public schema-v3 artifacts were generated from clean Iris commit
