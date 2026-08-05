@@ -2073,6 +2073,8 @@ class _LivePointProgress:
         raw_stage = str(event.get("stage", event.get("phase", "measurement")))
         task = str(event.get("task", ""))
         stage = task if raw_stage == "query" and task else raw_stage
+        if stage == "structural_two_hop":
+            stage = "graph_two_hop"
         system = str(event.get("system", ""))
         if system not in SYSTEM_LABELS:
             return

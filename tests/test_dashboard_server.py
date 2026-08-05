@@ -439,6 +439,25 @@ def test_query_callback_task_selects_the_provisional_metric_lane() -> None:
         "iris_memory"
     ] == pytest.approx(12.5)
 
+    live.observe(
+        {
+            "kind": "timing_observation",
+            "stage": "query",
+            "task": "structural_two_hop",
+            "system": "graphify",
+            "completed": 1,
+            "total": 11,
+            "duration_ms": 31.25,
+        }
+    )
+
+    structural = published[-1]
+    assert structural["stage"] == "graph_two_hop"
+    assert structural["stage_label"] == "MEDINDO GRAFO"
+    assert structural["sample"]["resource_views"]["graph_latency_ms"][
+        "graphify"
+    ] == pytest.approx(31.25)
+
 
 def test_timeout_is_terminal_and_discards_provisional_evidence() -> None:
     runtime = DASHBOARD.DashboardRuntime(
