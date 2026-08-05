@@ -732,8 +732,10 @@ def _assemble_result(
     }
 
 
-def _query_point_evidence(data: dict[str, Any]) -> dict[str, Any]:
-    return {
+def _query_point_evidence(
+    data: dict[str, Any], *, artifact_storage_bytes: int | None = None
+) -> dict[str, Any]:
+    evidence = {
         key: data.get(key)
         for key in (
             "correct",
@@ -747,10 +749,18 @@ def _query_point_evidence(data: dict[str, Any]) -> dict[str, Any]:
             "raw_output_sha256",
         )
     }
+    if artifact_storage_bytes is not None:
+        evidence["artifact_storage_bytes"] = artifact_storage_bytes
+    return evidence
 
 
-def _ingest_point_evidence(data: dict[str, Any]) -> dict[str, Any]:
-    return {
+def _ingest_point_evidence(
+    data: dict[str, Any],
+    *,
+    storage_bytes_per_item: float | None = None,
+    artifact_storage_bytes: int | None = None,
+) -> dict[str, Any]:
+    evidence = {
         "qualified": BASELINE._ingest_qualifies(data),
         **{
             key: data.get(key)
@@ -768,6 +778,11 @@ def _ingest_point_evidence(data: dict[str, Any]) -> dict[str, Any]:
             )
         },
     }
+    if storage_bytes_per_item is not None:
+        evidence["storage_bytes_per_item"] = storage_bytes_per_item
+    if artifact_storage_bytes is not None:
+        evidence["artifact_storage_bytes"] = artifact_storage_bytes
+    return evidence
 
 
 def _gate_point_evidence(
@@ -1092,6 +1107,25 @@ def _series_point(
     ) -> float | int | None:
         return value if qualifies[task][system] else None
 
+    iris_ingest_evidence = _ingest_point_evidence(
+        iris["event_ingest"],
+        storage_bytes_per_item=_event_storage_per_item("iris_memory", iris),
+        artifact_storage_bytes=iris["storage"]["bytes"],
+    )
+    optmem_ingest_evidence = _ingest_point_evidence(
+        optmem["event_ingest"],
+        storage_bytes_per_item=_event_storage_per_item("optmem", optmem),
+        artifact_storage_bytes=optmem["storage"]["bytes"],
+    )
+    iris_structural_evidence = _query_point_evidence(
+        iris["graph_two_hop"],
+        artifact_storage_bytes=iris["storage"]["bytes"],
+    )
+    graphify_structural_evidence = _query_point_evidence(
+        graphify["graph_two_hop"],
+        artifact_storage_bytes=graphify["storage"]["graph_json_bytes"],
+    )
+
     return {
         "events": events,
         "graph_nodes": graph_nodes,
@@ -1109,12 +1143,12 @@ def _series_point(
                 "optmem": _query_point_evidence(optmem["exact_retrieval"]),
             },
             "structural_two_hop": {
-                "iris_memory": _query_point_evidence(iris["graph_two_hop"]),
-                "graphify": _query_point_evidence(graphify["graph_two_hop"]),
+                "iris_memory": iris_structural_evidence,
+                "graphify": graphify_structural_evidence,
             },
             "durable_ingest": {
-                "iris_memory": _ingest_point_evidence(iris["event_ingest"]),
-                "optmem": _ingest_point_evidence(optmem["event_ingest"]),
+                "iris_memory": iris_ingest_evidence,
+                "optmem": optmem_ingest_evidence,
             },
         },
         "token_efficiency": {
