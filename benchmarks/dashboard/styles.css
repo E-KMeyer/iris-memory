@@ -27,7 +27,7 @@ html {
 }
 
 body {
-  min-width: 960px;
+  min-width: 0;
   margin: 0;
   color: var(--text);
   background: var(--page);
@@ -429,5 +429,81 @@ main {
   * {
     scroll-behavior: auto !important;
     transition: none !important;
+  }
+}
+
+@media (max-width: 760px) {
+  .toolbar {
+    position: static;
+    align-items: stretch;
+    flex-direction: column;
+    gap: 12px;
+    padding: 12px 16px;
+  }
+
+  .toolbar-title,
+  .run-controls,
+  .run-state {
+    min-width: 0;
+  }
+
+  .toolbar-title p,
+  #run-status {
+    overflow-wrap: anywhere;
+  }
+
+  .run-controls {
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .run-state {
+    flex-wrap: wrap;
+  }
+
+  #run-button {
+    min-width: 96px;
+    padding-inline: 16px;
+  }
+
+  main {
+    width: calc(100% - 24px);
+    margin-block: 12px 32px;
+  }
+
+  .systems,
+  .charts,
+  .benchmark-disclosure,
+  .methodology-points {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .benchmark-disclosure,
+  .methodology-points {
+    gap: 12px;
+  }
+
+  .chart-card,
+  .system {
+    padding: 12px;
+  }
+
+  .chart-card-wide {
+    grid-column: auto;
+  }
+
+  .chart-card header {
+    gap: 10px;
+  }
+
+  .chart-svg {
+    min-height: 210px;
+  }
+
+  .chart-legend {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
   }
 }

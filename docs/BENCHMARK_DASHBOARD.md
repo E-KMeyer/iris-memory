@@ -20,7 +20,9 @@ uv run python benchmarks/dashboard_server.py --stop
 ```
 
 Run without `--daemon` only when foreground logs and `Ctrl+C` shutdown are
-preferred.
+preferred. Detached PID lifecycle control currently requires Linux `/proc` so
+that `--stop` can prove process identity before sending a signal; on platforms
+without that evidence it fails closed and foreground mode is required.
 
 The server binds to `127.0.0.1:8765` by default. If the frozen baseline tools
 are not in their detected locations, pass them explicitly:
@@ -35,11 +37,17 @@ uv run python benchmarks/dashboard_server.py \
 The internal page intentionally exposes only the three system descriptions,
 seven charts and a **Start** button. Start runs the frozen default of 1,000
 events, 1,000 graph nodes, seven timed repetitions and five logarithmically
-spaced real workloads. It does not invent intermediate values. The browser
+spaced real workloads. Every marker is a measured workload; connecting lines
+are visual interpolation, not observed intermediate values. The browser
 receives every completed point, phase and log over a local Server-Sent Events
 stream over HTTP/1.1, so the SVG lines grow while the benchmark is running. At
 each point, ingestion uses at least three fresh stores in alternating system
 order and reports medians rather than a favorable observation.
+
+Runs with fewer than three query repetitions are visibly marked
+**EXPERIMENTAL** and emit neither a ranking nor a decision conclusion. This is
+useful for checking the interface quickly without turning a diagnostic sample
+into benchmark evidence.
 
 ## What is judged
 
@@ -59,10 +67,15 @@ The distinction between gates and resource metrics prevents a fast but
 incomplete tool from winning. Only systems that pass every gate can be compared
 for the final resource trade-off. The resource panels then expose:
 
-- estimated context-token curves for exact and structural work;
+- the shared `ceil(Unicode code points / 3.5)` context proxy for exact and
+  structural work (it is not a model tokenizer);
 - median query-latency curves;
 - durable ingestion-throughput curves;
-- event-ledger bytes per item and total-artifact curves.
+- ingestion-artifact bytes per item and total-artifact curves.
+
+The exact-retrieval context lane is intentionally labelled asymmetric: Iris
+returns provenance-rich JSON while OptMem returns a matching raw line. The
+proxy is applied consistently, but the artifacts do not carry equal semantics.
 
 There is deliberately no universal weighted score. Weights can conceal a
 missing mandatory capability, and storage artifacts do not all carry the same
@@ -75,6 +88,8 @@ does not yet extract that production graph from source code by itself. The
 dashboard therefore marks `native_structural_extraction` as failed for Iris,
 even when its two-hop query is correct. Graphify is invoked as a comparison
 baseline; its executable is not folded into the proposed Iris runtime.
+This gate is established from the frozen source audit; the dashboard does not
+execute a production source extractor for each system.
 
 This makes the current conclusion falsifiable: Iris may be the closest
 candidate, but it is not called an independently complete memory until a native

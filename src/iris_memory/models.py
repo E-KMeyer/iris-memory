@@ -2,8 +2,24 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
+
+
+@dataclass(frozen=True, slots=True)
+class EventDraft:
+    """Caller-owned event data awaiting an atomic ledger append."""
+
+    content: str
+    project: str = "default"
+    kind: str = "note"
+    source_uri: str | None = None
+    observed_at: str | None = None
+    valid_from: str | None = None
+    valid_to: str | None = None
+    importance: float = 0.5
+    metadata: Mapping[str, Any] | None = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

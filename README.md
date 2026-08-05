@@ -24,6 +24,8 @@ interpretation and index as rebuildable.**
 ## Capabilities
 
 - transactional SQLite ledger with versioned, domain-separated SHA-256 chaining;
+- atomic batch ingestion with one `synchronous=FULL` acknowledgement for the
+  complete batch, alongside the durable single-event append;
 - private payload rows separated from immutable event envelopes;
 - `forget` workflow that erases text, metadata, and source URI while retaining
   only their hashes and a later audit event;
@@ -79,6 +81,24 @@ memory into a shell command:
 printf '%s' "$DOCUMENT_TEXT" | \
   iris-memory --store .iris-memory add --project demo --kind document
 ```
+
+Bootstrap and migration code can use the public batch API. Inputs are fully
+validated before the writer lock; success makes the entire ordered batch
+durable and searchable, while any failure rolls it all back:
+
+```python
+from iris_memory import EventDraft, MemoryStore
+
+store = MemoryStore(".iris-memory")
+events = store.append_events(
+    EventDraft(text, project="demo", kind="document")
+    for text in source_documents
+)
+print(events[0].seq, events[-1].seq)
+```
+
+`append_event` acknowledges one independently durable event. `append_events`
+acknowledges one atomic batch; it does not claim that each prefix was committed.
 
 ## Auditable forgetting
 

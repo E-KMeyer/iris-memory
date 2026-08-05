@@ -5,8 +5,8 @@ require frozen public datasets and an Iris-specific adversarial set.
 
 The first frozen implementation-efficiency comparison is recorded in
 [`COMPARATIVE_BENCHMARK.md`](COMPARATIVE_BENCHMARK.md). It validates operational
-capabilities and exposes a graph-import scaling bottleneck; it does not replace
-the quality evaluation planned below.
+capabilities and records the resolved graph-import and event-batch bottlenecks;
+it does not replace the quality evaluation planned below.
 
 ## Baselines
 
@@ -105,8 +105,12 @@ tuning.
   budget, `top_k`, commits and random seeds.
 - Evaluate retrieval separately from answer generation.
 - Never compare a retrieval metric from one system to QA accuracy from another.
-- Run at least three repetitions with confidence intervals.
+- Treat runs with fewer than three repetitions as exploratory only.
+  Decision-grade results require at least three repetitions and confidence
+  intervals.
 - Publish raw per-question artifacts and failure cases.
 - Report quality-vs-token and quality-vs-cost curves, not only the best score.
+- Plot measured load points explicitly; connecting or smoothed lines are visual
+  interpolation, not observed intermediate measurements.
 - Record both cold-cache and warm-cache results.
 - Use ablations to identify which mechanism created each gain.

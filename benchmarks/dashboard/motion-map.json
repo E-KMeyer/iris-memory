@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "principles": {
+    "purposeBeforeEffect": true,
+    "mobileFirst": false,
+    "reducedMotionEquivalent": true
+  },
+  "tokens": {
+    "duration": {"fast": 0.16, "standard": 0.42, "slow": 0.8},
+    "distancePx": {"mobile": 8, "desktop": 18},
+    "easing": {
+      "enter": [0.22, 1, 0.36, 1],
+      "exit": [0.4, 0, 1, 1]
+    }
+  },
+  "sections": [
+    {
+      "id": "command-deck",
+      "purpose": "Confirmar conexão, estado e início",
+      "trigger": "state-change",
+      "desktop": {"mode": "deterministic-motion", "behavior": "Pulso curto e contraste de estado"},
+      "mobile": {"mode": "deterministic-motion", "behavior": "Mesmo feedback sem deslocamento"},
+      "reducedMotion": {"mode": "static", "behavior": "Estado final imediato"},
+      "fallback": "Texto, ícone e cor de estado",
+      "acceptance": "Nenhum feedback depende da animação"
+    },
+    {
+      "id": "run-pulse",
+      "purpose": "Mostrar quantas cargas reais foram concluídas",
+      "trigger": "sample-event",
+      "desktop": {"mode": "deterministic-motion", "behavior": "Segmento acende e feixe avança"},
+      "mobile": {"mode": "deterministic-motion", "behavior": "Segmentos compactos"},
+      "reducedMotion": {"mode": "static", "behavior": "Segmentos mudam instantaneamente"},
+      "fallback": "Contador textual X/5",
+      "acceptance": "O segmento nunca antecipa um sample não recebido"
+    },
+    {
+      "id": "measurement-curves",
+      "purpose": "Revelar a evidência nova sem esconder valores anteriores",
+      "trigger": "render-sample",
+      "desktop": {"mode": "deterministic-motion", "behavior": "Traço e pontos entram em 420 ms"},
+      "mobile": {"mode": "deterministic-motion", "behavior": "Fade curto"},
+      "reducedMotion": {"mode": "static", "behavior": "SVG final imediato"},
+      "fallback": "Curva estática e legenda numérica",
+      "acceptance": "A animação não altera coordenadas nem duração da medição"
+    }
+  ]
+}

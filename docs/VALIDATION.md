@@ -16,7 +16,7 @@ Exact metadata is in `research-sources.lock.json`; interpretation is in
 ```text
 uv lock --check       passed
 ruff check .          passed
-pytest                34 passed
+pytest                49 passed
 uv build              wheel and source distribution built
 clean wheel install   init/add/search/forget/verify passed
 ```
@@ -24,6 +24,8 @@ clean wheel install   init/add/search/forget/verify passed
 Covered regressions include:
 
 - 64 concurrent appenders and chain/checkpoint verification;
+- atomic event batches, full-input prevalidation, contiguous concurrent ranges,
+  global chain order and injected rollback of envelope/payload/FTS/checkpoint;
 - immutable envelopes and hash-bound payloads;
 - audited text/source/metadata redaction and direct-delete rejection;
 - redaction-driven fact, FTS, and summary invalidation;
@@ -31,10 +33,12 @@ Covered regressions include:
 - timezone normalization, historical/current facts, and retrograde rejection;
 - future/superseded evidence exclusion;
 - semantic-backend cross-project injection;
-- context overflow under the documented estimator;
+- context overflow under the documented estimator, bounded graph depth and
+  deduplicated graph provenance/endpoints;
 - malformed/dangling Graphify input, rollback, identity shrink guard, parallel
   edge preservation, source commit fields, and stale learning;
-- OptMem append growth, full preflight, invalid dates, and rewrite detection;
+- OptMem append growth, full preflight, invalid dates, rewrite detection and
+  all-or-none local import rollback, plus replay suppression after redaction;
 - summary configuration invalidation, cache reuse, corruption, and FTS repair.
 
 ## Graphify self-analysis
@@ -68,12 +72,12 @@ Environment: Python 3.13.13, SQLite 3.53.1, Linux x86-64.
 |---|---:|
 | isolated cases | 4/4 passed |
 | total ledger events | 1,004 |
-| ingest time | 0.815 s |
-| warm p50 | 1.19 ms |
-| warm p95 | 3.95 ms |
-| warm p99 | 7.36 ms |
-| checkpointed storage | 1,347,584 bytes |
-| mean context estimate | 231.5 tokens |
+| ingest time | 0.626 s |
+| warm p50 | 1.00 ms |
+| warm p95 | 3.34 ms |
+| warm p99 | 6.74 ms |
+| checkpointed storage | 1,339,392 bytes |
+| mean context estimate | 171.8 tokens |
 
 Cases cover a graph-only two-hop result with zero-depth ablation, historical
 fact, current fact, exact hash, and forbidden cross-project evidence. Machine

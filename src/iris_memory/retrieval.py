@@ -246,6 +246,10 @@ class HybridRetriever:
                 row = connection.execute(
                     """
                     SELECT e.*, s.label AS source_label, t.label AS target_label,
+                           s.source_file AS source_node_file,
+                           s.source_location AS source_node_location,
+                           t.source_file AS target_node_file,
+                           t.source_location AS target_node_location,
                            i.source_digest, i.graph_digest, i.learning_digest,
                            i.source_commit, i.imported_at
                     FROM graph_edges e
@@ -259,6 +263,23 @@ class HybridRetriever:
                 ).fetchone()
                 if not row or row["imported_at"] > at:
                     return None
+                endpoint_sources = {
+                    key: str(source_file)
+                    + (f":{source_location}" if source_location else "")
+                    for key, source_file, source_location in (
+                        (
+                            "source",
+                            row["source_node_file"],
+                            row["source_node_location"],
+                        ),
+                        (
+                            "target",
+                            row["target_node_file"],
+                            row["target_node_location"],
+                        ),
+                    )
+                    if source_file
+                }
                 return SearchHit(
                     doc_type=doc_type,
                     doc_id=doc_id,
@@ -270,6 +291,7 @@ class HybridRetriever:
                     metadata={
                         "source_node_id": row["source_node_id"],
                         "target_node_id": row["target_node_id"],
+                        "endpoint_sources": endpoint_sources or None,
                         "confidence_label": row["confidence"],
                         "import_id": row["import_id"],
                         "snapshot_digest": row["source_digest"],
@@ -330,13 +352,25 @@ class HybridRetriever:
         limit: int,
     ) -> list[tuple[SearchHit, float]]:
         node_seeds: dict[str, float] = {}
+        edge_seed_endpoints: list[tuple[tuple[str, ...], float]] = []
         for hit in seeds:
             if hit.doc_type == "graph_node":
                 node_seeds[hit.doc_id] = max(node_seeds.get(hit.doc_id, 0.0), hit.score)
             elif hit.doc_type == "graph_edge":
+                endpoints: list[str] = []
                 for key in ("source_node_id", "target_node_id"):
                     if hit.metadata.get(key):
-                        node_seeds[str(hit.metadata[key])] = hit.score
+                        endpoints.append(str(hit.metadata[key]))
+                if endpoints:
+                    edge_seed_endpoints.append((tuple(endpoints), hit.score))
+        # An edge containing the same query text as a matched node must not
+        # extend the requested radius by making its far endpoint a second
+        # zero-hop origin. Disjoint edge-only matches remain independent seeds.
+        for endpoints, score in edge_seed_endpoints:
+            if any(endpoint in node_seeds for endpoint in endpoints):
+                continue
+            for endpoint in endpoints:
+                node_seeds[endpoint] = max(node_seeds.get(endpoint, 0.0), score)
         if not node_seeds or depth <= 0:
             return []
 

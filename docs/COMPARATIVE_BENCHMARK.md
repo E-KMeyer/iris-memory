@@ -1,8 +1,9 @@
 # Comparative efficiency benchmark
 
 Status: measured with the multidimensional efficiency schema v2 after the
-graph-import optimization on 2026-08-05; suitable for an architecture decision,
-not a claim of universal memory quality.
+graph-import, atomic event-batch and compact-context optimizations on
+2026-08-05; suitable for an architecture decision, not a claim of universal
+memory quality.
 
 ## Decision
 
@@ -10,10 +11,11 @@ Use **Iris Memory as the canonical operational ledger** and **Graphify as a
 replaceable structural projection**. Keep the OptMem adapter for migration and
 experimentation, but do not use OptMem as IRIS's authoritative memory.
 
-This is not a single-score victory. OptMem is the smallest and fastest raw
-append-log baseline. Graphify emits the most compact structural answer. Iris
-Memory is the only evaluated system that passes every capability required by
-the operational workload.
+This is not a single-score victory. OptMem is the smallest baseline and, at the
+measured 10k scale, has the highest raw append-log throughput. Graphify emits
+the most compact structural answer. Iris Memory is the only evaluated system
+that passes every capability required by the six-gate post-projection
+operational workload.
 
 ## Frozen inputs
 
@@ -25,9 +27,19 @@ the operational workload.
 - deterministic synthetic data, no private data and no model calls;
 - warm filesystem cache, but a fresh CLI process for every timed query.
 
+The event-ingestion process boundary is not identical: Iris uses its public
+in-process batch API, while OptMem uses its official fresh CLI. Throughput is a
+diagnostic specialized lane, not a universal score. Each lane returns one
+durable bulk acknowledgement at batch completion; Iris additionally guarantees
+all-or-none rollback and has its hash chain and FTS ready at return.
+
 Two scales were run: 1,000 events plus a 1,000-node/999-edge chain with seven
-query repetitions; and 10,000 events plus a 10,000-node/9,999-edge chain with
-15 repetitions.
+query and alternating ingestion repetitions; and 10,000 events plus a
+10,000-node/9,999-edge chain with 15 query and alternating ingestion
+repetitions. Every bounded-context probe used the same 512-token character
+proxy ceiling. Those repeated lanes exceed the decision-grade minimum of three
+repetitions; any measurement with fewer than three repetitions is exploratory
+only.
 
 ## Efficiency model
 
@@ -37,7 +49,7 @@ speed. It is evaluated as a vector rather than an arbitrary average:
 - task correctness and coverage of mandatory capabilities;
 - latency and throughput;
 - context consumed per correct result;
-- storage and write amplification;
+- final storage footprint;
 - model/API work and readiness after ingestion;
 - isolation, provenance, deletion and recovery behavior;
 - scaling and operational complexity.
@@ -53,17 +65,17 @@ missing mandatory capability.
 
 | Required capability | Iris Memory | OptMem | Graphify |
 | --- | ---: | ---: | ---: |
-| Exact retrieval | pass | pass | pass for graph labels |
+| Exact event retrieval | pass | pass | unsupported |
 | Historical and current fact | pass | unsupported | unsupported |
 | Project-scope isolation | pass | unsupported | unsupported |
 | Two-hop graph traversal | pass | unsupported | pass |
 | Bounded context | pass | pass | pass |
 | Audited payload redaction | pass | unsupported | unsupported |
-| **Total operational gates** | **6/6** | **2/6** | **3/6** |
+| **Total operational gates** | **6/6** | **2/6** | **2/6** |
 
-Therefore Iris Memory is the only system qualified for the complete operational
-workload. That establishes feasibility and effectiveness, not dominance in
-every resource dimension.
+Therefore Iris Memory is the only system qualified for this six-gate
+post-projection operational workload. That establishes feasibility and
+effectiveness, not dominance in every resource dimension.
 
 OptMem returned the obsolete and current values together, returned a marker
 from another project scope, and could not make `wake` ready without its pending
@@ -73,38 +85,70 @@ the hash chain valid.
 
 ## 10k efficiency result
 
-All latencies below are medians. Storage columns are not direct equivalents:
-Iris includes the event ledger, graph projection, indexes and provenance;
-OptMem contains the raw event log without completed summaries; Graphify is the
-graph JSON alone.
+The query latencies and durable-ingestion throughput below are medians or are
+derived from median elapsed times over repeated runs. Graph-projection import
+and audited redaction are single-shot diagnostics, not latency distributions.
+Storage columns are not direct equivalents: Iris includes the event ledger,
+graph projection, indexes and provenance; OptMem contains the raw event log
+without completed summaries; Graphify is the graph JSON alone.
 
 | Measure | Iris Memory | OptMem | Graphify |
 | --- | ---: | ---: | ---: |
-| Exact query | 54.7 ms | **32.9 ms** | not an event query |
-| Two-hop graph query | **67.5 ms** | unsupported | 409.8 ms |
-| Exact output | 449 bytes / 113 est. tokens | **67 bytes / 17 est. tokens** | not comparable |
-| Two-hop graph output | 5,336 bytes | unsupported | **469 bytes** |
-| Event ingestion | 621 events/s | **153,282 events/s bulk** | unsupported |
-| Graph projection import | **53,433 nodes+edges/s** | unsupported | prebuilt input |
-| Checkpointed/fixture storage | 21.1 MB | 3.20 MB | 3.22 MB |
-| Audited redaction | 20.8 ms | unsupported | unsupported |
+| Exact query | 55.9 ms | **35.7 ms** | not an event query |
+| Two-hop context query | **70.6 ms** | unsupported | 446.9 ms |
+| Exact raw output | 449 bytes / 129 est. tokens | **67 bytes / 20 est. tokens** | not comparable |
+| Correct cited two-hop context | 1,165 bytes / 331 est. tokens | unsupported | **469 bytes / 134 est. tokens** |
+| Durable bulk ingestion | 33,021 events/s | **125,821 events/s raw log** | unsupported |
+| Atomic all-or-none ingestion | **supported** | unsupported | unsupported |
+| Event-only storage | 10.75 MB / 1,075 bytes/event | **3.20 MB / 320 bytes/event** | unsupported |
+| Graph projection import | **50,293 nodes+edges/s** | unsupported | prebuilt input |
+| Combined fixture storage | 20.88 MB | 3.20 MB raw log | 3.22 MB graph JSON |
+| Audited redaction (single shot) | 17.1 ms | unsupported | unsupported |
 
-OptMem's ingestion lead is deliberately not presented as an equivalent
-durability result: it bulk-imports plain text, while Iris confirms each
-transactional event and maintains indexes and a verifiable ledger. Graphify's
-compact structural response is valuable for agent context even though its
-fresh-process query is slower in this fixture.
+At the measured 10k scale, OptMem's raw ingestion and storage leads are real:
+its median import was 3.8x faster and its raw record used 3.4x fewer bytes. The
+work is not identical. OptMem writes fixed-width text and may leave a
+complete-record prefix after a mid-write failure; Iris atomically commits
+envelopes, three payload hashes, a global record chain, private payload rows,
+FTS and a checkpoint. Graphify's compact structural response remains valuable
+even though Iris produced the correct cited two-hop context 6.3x faster in this
+fresh-process fixture.
 
 The specialized lanes have different efficient frontiers:
 
 - **exact raw-log lookup:** OptMem uses less time, context and storage;
 - **two-hop structure:** Iris uses less wall time after projection, while
-  Graphify uses about 11.3x less output context (118 versus 1,331 estimated
-  tokens);
+  Graphify uses about 2.5x less context (134 versus 331 estimated tokens);
 - **temporal, scoped and audited operational memory:** only Iris completes the
   tasks, so the other systems have no cost per correct result to compare;
-- **complete IRIS workload:** Iris is the sole qualified candidate, while the
-  hybrid stack preserves Graphify's context advantage for structural work.
+- **six-gate post-projection operational workload:** Iris is the sole qualified
+  candidate, while the hybrid stack preserves Graphify's context advantage for
+  structural work.
+
+## Event and context efficiency changes
+
+The new `append_events` path is not a relaxed form of `append_event`. It is a
+different acknowledgement boundary: all inputs are prevalidated, one global
+chain is built in input order, and one `synchronous=FULL` transaction publishes
+every envelope, payload, FTS row and the final checkpoint. Failure injection in
+the middle of payload insertion left the prior ledger, FTS and checkpoint
+unchanged. Concurrent batches each occupied one contiguous sequence range.
+
+Profiling the original unit path at 2,000 events attributed about 63% of time to
+connection/commit/close per event and 31% to a redundant FTS delete over
+unindexed identity fields. A controlled transaction with insert-only FTS was
+17.7x faster than the original unit loop. Across 15 alternating fresh stores,
+the public 10k atomic batch measured a 33,021 events/s median (302.8 ms median,
+323.1 ms p95) while retaining `FULL`; the unit API remains available when every
+individual event needs its own durable acknowledgement.
+
+The structural context was also tightened. A graph edge that repeats a directly
+matched node no longer extends the requested radius from its far endpoint.
+Context envelope v2 stores a shared graph digest/commit once and omits endpoint
+nodes already expressed by selected edges. The edge evidence now carries both
+endpoint source locations explicitly, so compactness cannot erase citations.
+The frozen two-hop CLI output is 1,165 bytes / 331 estimated tokens and retains
+both edges, both endpoint sources, import ID, digest and source commit.
 
 ## Scaling observation
 
@@ -120,7 +164,9 @@ project-scoped delete and a transactional bulk insert:
 The 10x optimized scale required 10.7x the time, replacing the previous
 approximately quadratic curve with a near-linear one at the measured sizes. An
 additional import-only probe loaded 100,000 nodes and 99,999 edges in 6.62
-seconds (30,228 items/s), with all 199,999 FTS rows present.
+seconds (30,228 items/s), with all 199,999 FTS rows present. Only load points
+explicitly listed for a lane are observations; any connecting or smoothed line
+is visual interpolation, not an observed intermediate result.
 
 The original cross-system run also observed:
 

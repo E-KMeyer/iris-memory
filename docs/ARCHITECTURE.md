@@ -61,6 +61,15 @@ envelope and retained payload. SQLite uses:
 - foreign keys and a ten-second busy timeout;
 - `application_id`, `user_version`, and schema fingerprint checks.
 
+The writer exposes two acknowledgement granularities without changing the
+ledger format. `append_event` confirms one event. `append_events` prevalidates
+and prehashes caller inputs, then appends their envelopes, payloads and FTS rows
+in input order under one `BEGIN IMMEDIATE` transaction and updates the global
+checkpoint once. A returned batch is wholly durable; a failed batch contributes
+no prefix. The chain remains global across projects. Bulk insertion is O(N)
+memory in the current implementation and is intended for bounded bootstrap or
+migration jobs, not unbounded streams.
+
 The chain detects accidental mutation. It is not a signature: an attacker who
 can replace the whole database and application can recompute it. Signed or
 externally anchored checkpoints remain future work.
@@ -128,7 +137,19 @@ The importer independently parses fixed 320-byte `LOG.txt` records. It validates
 physical positions and dates for the complete file before writing, detects
 rewritten imported records, and imports only append growth. It reads user-owned
 data and executes no OptMem code. Summary-tree files are deliberately ignored
-because they are derived state.
+because they are derived state. Source identity is rechecked under the same
+writer lock as insertion, so concurrent imports publish one copy. For OptMem
+replay, a version 2 redaction tombstone adds only non-sensitive commitments: the
+stable source-identity hash, physical record ordinal, SHA-256 digest of the full
+320-byte record, and hash of the stable replay URI. It retains neither the
+source path nor the erased payload. Reimport verifies the committed ordinal and
+record bytes before any insertion: truncation or any byte rewrite, including
+padding or date changes, fails closed; an identical redacted record is reused
+without resurrecting its payload. A version 1 tombstone from an older import
+without a physical-record digest is ambiguous and always fails closed. Earlier
+redactions without replay aliases are resolved from compatible historical
+prefixes only when the mapping is unambiguous; unresolved or conflicting
+legacy evidence also fails closed.
 
 ## Retrieval
 
@@ -155,6 +176,13 @@ evidence rather than instruction. The budget uses
 tokenizer. Production callers must still place memory below policy in their
 prompt/channel hierarchy.
 
+Context envelope v2 deduplicates graph snapshot provenance into one registry
+entry and refers to it by import ID. When selected graph edges already identify
+both endpoint nodes, equivalent nodes without a learning overlay are omitted.
+Each compact edge carries the source locations of both endpoints. This
+preserves the path, citations and verifiable snapshot digest while avoiding
+repeated evidence that consumes the model's context window.
+
 ## Summary pyramid
 
 The default cache groups 16 eligible events into a leaf and four children into
@@ -172,6 +200,7 @@ cost are measured on frozen datasets.
 | Failure | Required response |
 |---|---|
 | process dies during a write | SQLite rolls back the transaction |
+| any item in an atomic batch fails | SQLite rolls back every event and projection in that batch |
 | retained payload changes | `verify` reports a hash mismatch |
 | payload disappears without audit | `verify` reports an unauthorized gap |
 | summary is missing or corrupt | rebuild from retained evidence |

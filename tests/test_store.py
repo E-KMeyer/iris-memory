@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from iris_memory import MemoryStore
+from iris_memory import EventDraft, MemoryStore
 
 
 def test_event_chain_is_valid_and_events_are_immutable(store):
@@ -38,6 +38,166 @@ def test_parallel_writers_receive_unique_sequence_numbers(store):
     assert len({event.id for event in events}) == 64
     assert len({event.seq for event in events}) == 64
     assert store.verify_chain()[0]
+
+
+def test_atomic_batch_preserves_global_order_payloads_and_search_rows(store):
+    seed = store.append_event("seed", project="alpha")
+    events = store.append_events(
+        (
+            EventDraft(
+                "first batch event",
+                project="alpha",
+                observed_at="2026-08-05T00:00:00-03:00",
+                metadata={"position": 1},
+            ),
+            EventDraft(
+                "second batch event",
+                project="beta",
+                kind="observation",
+                source_uri="synthetic://second",
+                metadata={"position": 2},
+            ),
+            EventDraft("third batch event", project="alpha", importance=1),
+        )
+    )
+
+    assert [event.seq for event in events] == list(
+        range(seed.seq + 1, seed.seq + 1 + len(events))
+    )
+    assert events[0].prev_hash == seed.record_hash
+    assert all(
+        current.prev_hash == previous.record_hash
+        for previous, current in zip(events[:-1], events[1:], strict=True)
+    )
+    assert events[0].observed_at == "2026-08-05T03:00:00.000000+00:00"
+    assert events[1].metadata == {"position": 2}
+    assert events[2].importance == 1.0
+    with store._connect() as connection:
+        assert connection.execute("SELECT count(*) FROM events").fetchone()[0] == 4
+        assert connection.execute("SELECT count(*) FROM event_contents").fetchone()[0] == 4
+        indexed = connection.execute(
+            "SELECT doc_id FROM search_fts WHERE doc_type = 'event' ORDER BY rowid"
+        ).fetchall()
+    assert [row["doc_id"] for row in indexed] == [seed.id, *(event.id for event in events)]
+    assert store.verify_chain() == (True, [])
+
+
+def test_atomic_batch_prevalidates_every_item_and_empty_batch_is_a_noop(store):
+    before = store.stats()
+
+    assert store.append_events(()) == ()
+    with pytest.raises(ValueError, match="content cannot be empty"):
+        store.append_events(
+            (
+                EventDraft("would otherwise be valid", project="demo"),
+                EventDraft("   ", project="demo"),
+            )
+        )
+    with pytest.raises(ValueError, match="importance"):
+        store.append_events((EventDraft("invalid bool", importance=True),))
+    with pytest.raises(ValueError, match="JSON object"):
+        store.append_events((EventDraft("invalid metadata", metadata=["not", "object"]),))
+
+    assert store.stats() == before
+    assert store.verify_chain() == (True, [])
+
+
+def test_atomic_batch_rolls_back_envelopes_payloads_fts_and_checkpoint(store):
+    seed = store.append_event("retained seed", project="demo")
+    with store._connect() as connection:
+        checkpoint_before = connection.execute(
+            "SELECT event_count, head_hash FROM ledger_state WHERE id = 1"
+        ).fetchone()
+        connection.execute(
+            """
+            CREATE TRIGGER inject_batch_failure
+            BEFORE INSERT ON event_contents
+            WHEN NEW.content = 'explode'
+            BEGIN
+                SELECT RAISE(ABORT, 'injected batch failure');
+            END
+            """
+        )
+        connection.commit()
+
+    with pytest.raises(sqlite3.IntegrityError, match="injected batch failure"):
+        store.append_events(
+            (
+                EventDraft("temporary prefix", project="demo"),
+                EventDraft("explode", project="demo"),
+                EventDraft("unreached suffix", project="demo"),
+            )
+        )
+
+    with store._connect() as connection:
+        checkpoint_after = connection.execute(
+            "SELECT event_count, head_hash FROM ledger_state WHERE id = 1"
+        ).fetchone()
+        assert connection.execute("SELECT count(*) FROM events").fetchone()[0] == 1
+        assert connection.execute("SELECT count(*) FROM event_contents").fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT count(*) FROM search_fts WHERE doc_type = 'event'"
+        ).fetchone()[0] == 1
+    assert tuple(checkpoint_after) == tuple(checkpoint_before)
+    assert list(store.iter_events()) == [seed]
+    assert store.verify_chain() == (True, [])
+
+
+def test_atomic_batch_rolls_back_fts_when_final_checkpoint_update_fails(store):
+    seed = store.append_event("retained seed", project="demo")
+    with store._connect() as connection:
+        checkpoint_before = connection.execute(
+            "SELECT event_count, head_hash FROM ledger_state WHERE id = 1"
+        ).fetchone()
+        connection.execute(
+            """
+            CREATE TRIGGER inject_checkpoint_failure
+            BEFORE UPDATE ON ledger_state
+            WHEN NEW.event_count > OLD.event_count
+            BEGIN
+                SELECT RAISE(ABORT, 'injected checkpoint failure');
+            END
+            """
+        )
+        connection.commit()
+
+    with pytest.raises(sqlite3.IntegrityError, match="injected checkpoint failure"):
+        store.append_events(
+            (
+                EventDraft("indexed temporary prefix", project="demo"),
+                EventDraft("indexed temporary suffix", project="demo"),
+            )
+        )
+
+    with store._connect() as connection:
+        checkpoint_after = connection.execute(
+            "SELECT event_count, head_hash FROM ledger_state WHERE id = 1"
+        ).fetchone()
+        assert connection.execute("SELECT count(*) FROM events").fetchone()[0] == 1
+        assert connection.execute("SELECT count(*) FROM event_contents").fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT count(*) FROM search_fts WHERE doc_type = 'event'"
+        ).fetchone()[0] == 1
+    assert tuple(checkpoint_after) == tuple(checkpoint_before)
+    assert list(store.iter_events()) == [seed]
+    assert store.verify_chain() == (True, [])
+
+
+def test_parallel_batches_occupy_contiguous_non_overlapping_ranges(store):
+    def write(batch: int):
+        return store.append_events(
+            EventDraft(f"batch {batch} item {item}", project="parallel")
+            for item in range(8)
+        )
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        batches = list(pool.map(write, range(12)))
+
+    ranges = [(events[0].seq, events[-1].seq) for events in batches]
+    assert all(end - start == 7 for start, end in ranges)
+    all_sequences = [event.seq for events in batches for event in events]
+    assert len(set(all_sequences)) == 96
+    assert store.verify_chain() == (True, [])
 
 
 def test_fact_supersession_preserves_history(store):
@@ -119,6 +279,33 @@ def test_chain_checkpoint_detects_tail_loss_and_malformed_metadata(store):
     assert any("cannot be verified" in error for error in errors)
 
 
+def test_writes_fail_closed_when_checkpoint_head_does_not_match_tail(store):
+    seed = store.append_event("retained seed", project="demo")
+    with store._connect() as connection:
+        connection.execute("UPDATE ledger_state SET head_hash = ?", ("f" * 64,))
+        connection.commit()
+
+    with pytest.raises(ValueError, match="head hash does not match"):
+        store.append_event("rejected unit event", project="demo")
+    with pytest.raises(ValueError, match="head hash does not match"):
+        store.append_events((EventDraft("rejected batch event", project="demo"),))
+    with pytest.raises(ValueError, match="head hash does not match"):
+        store.add_fact("Atlas", "uses", "local", project="demo")
+
+    with store._connect() as connection:
+        assert connection.execute("SELECT count(*) FROM events").fetchone()[0] == 1
+        assert connection.execute("SELECT count(*) FROM event_contents").fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT count(*) FROM search_fts WHERE doc_type = 'event'"
+        ).fetchone()[0] == 1
+        checkpoint = connection.execute(
+            "SELECT event_count, head_hash FROM ledger_state WHERE id = 1"
+        ).fetchone()
+    assert checkpoint["event_count"] == 1
+    assert checkpoint["head_hash"] == "f" * 64
+    assert list(store.iter_events()) == [seed]
+
+
 def test_redaction_erases_payload_and_rebuildable_derivatives(store):
     from iris_memory.consolidation import consolidate
     from iris_memory.retrieval import HybridRetriever
@@ -169,6 +356,21 @@ def test_redaction_erases_payload_and_rebuildable_derivatives(store):
     assert scoped_stats["events"] == scoped_stats["event_contents"] + 1
     with pytest.raises(ValueError, match="audit events cannot be redacted"):
         store.redact_event(redaction.audit_event_id, reason="not-allowed")
+
+
+def test_redaction_ignores_user_metadata_that_looks_like_a_replay_field(store):
+    event = store.append_event(
+        "erase even with arbitrary metadata",
+        metadata={"replay_source_uri_hashes": "not-an-internal-contract"},
+    )
+
+    store.redact_event(event.id, reason="retention-policy")
+
+    redacted = store.get_event(event.id)
+    assert redacted is not None
+    assert redacted.redacted
+    assert redacted.content is None
+    assert store.verify_chain() == (True, [])
 
 
 def test_open_and_create_fail_closed_for_unknown_databases(tmp_path):

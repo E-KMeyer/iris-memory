@@ -24,6 +24,13 @@ Iris Memory, OptMem at commit
 query starts a new CLI process. Unsupported capabilities are recorded as
 unsupported instead of being treated as fast successes.
 
+Event ingestion uses Iris's public in-process atomic batch API and OptMem's
+official CLI import, and records that boundary explicitly. Both acknowledge one
+durable bulk operation; only Iris provides an all-or-none transaction. Fresh
+stores run in alternating order and report median/p95. The output distinguishes
+Iris's atomicity,
+hash/FTS readiness and event-only storage from OptMem's raw fixed-width log.
+
 ```bash
 uv run python benchmarks/compare_baselines.py \
   --events 10000 \
@@ -37,8 +44,10 @@ uv run python benchmarks/compare_baselines.py \
 The workload covers exact retrieval, historical/current facts, project-scope
 isolation, two-hop structural traversal, bounded context and audited
 redaction. Schema v2 first qualifies mandatory capabilities and then reports a
-Pareto envelope for latency and estimated context use; it deliberately emits no
-universal weighted score. The measured 2026-08-05 run and interpretation are
+Pareto envelope for throughput, storage, atomicity, latency and estimated
+context use under the same 512-token character proxy; it deliberately emits no
+universal weighted score. The measured
+2026-08-05 run and interpretation are
 documented in
 [`docs/COMPARATIVE_BENCHMARK.md`](../docs/COMPARATIVE_BENCHMARK.md).
 

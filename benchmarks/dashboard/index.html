@@ -4,17 +4,22 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="description" content="Medição local de Iris Memory, OptMem e Graphify.">
+    <link rel="icon" href="data:,">
     <title>IRIS Memory Benchmark</title>
     <link rel="stylesheet" href="/styles.css">
+    <link rel="stylesheet" href="/cinematic.css">
     <script src="/app.js" defer></script>
   </head>
-  <body>
+  <body data-run-state="idle">
+    <a class="skip-link" href="#workspace">Ir para as medições</a>
+    <div class="ambient-field" aria-hidden="true"></div>
+
     <header class="toolbar">
       <div class="toolbar-title">
-        <span class="product-mark" aria-hidden="true">I</span>
+        <span class="product-mark" aria-hidden="true"><i></i><b>IR</b></span>
         <div>
-          <h1>IRIS Memory Benchmark</h1>
-          <p>Comparação local · 1.000 eventos · 1.000 nós · 5 pontos · 7 repetições</p>
+          <span class="brand-line">KAYMASOFT / ENGINEERING</span>
+          <h1>IRIS Efficiency Observatory</h1>
         </div>
       </div>
 
@@ -24,108 +29,152 @@
           <span id="run-status">Conectando ao servidor</span>
           <time id="run-clock" datetime="PT0S">00:00.0</time>
         </div>
-        <button id="run-button" type="button">Start</button>
+        <button id="run-button" type="button"><span>Start</span><i aria-hidden="true"></i></button>
       </div>
     </header>
 
-    <main>
-      <section class="systems" aria-label="Sistemas comparados">
-        <article class="system" data-system="iris_memory">
-          <span class="system-line" aria-hidden="true"></span>
-          <div>
-            <h2>Iris Memory</h2>
-            <p>Memória temporal, isolamento por projeto, contexto limitado e exclusão auditável. A extração estrutural nativa ainda é pendente.</p>
-          </div>
-          <output id="score-iris_memory" aria-label="Cobertura da Iris Memory">—</output>
-        </article>
+    <main id="workspace">
+      <section class="run-deck" aria-labelledby="run-deck-title">
+        <div class="run-deck-copy">
+          <span class="section-code">LIVE / INDEPENDENT SYSTEMS</span>
+          <h2 id="run-deck-title">Eficiência medida sob carga.</h2>
+          <p id="decision-detail">A eficácia funcional é verificada antes do consumo de recursos. Pressione Start para iniciar cinco cargas reais.</p>
+        </div>
 
-        <article class="system" data-system="optmem">
-          <span class="system-line" aria-hidden="true"></span>
-          <div>
-            <h2>OptMem</h2>
-            <p>Registro compacto de eventos e recuperação textual. Não cobre verdade temporal, isolamento, grafo ou exclusão auditável.</p>
+        <div class="measurement-pulse">
+          <div class="pulse-heading">
+            <div>
+              <span>PULSO DE MEDIÇÃO</span>
+              <strong id="decision-headline">Pronto para executar</strong>
+            </div>
+            <output id="run-progress-label" aria-live="polite">0 / 5</output>
           </div>
-          <output id="score-optmem" aria-label="Cobertura do OptMem">—</output>
-        </article>
+          <div id="run-progress" class="pulse-track" role="progressbar" aria-label="Cargas concluídas" aria-valuemin="0" aria-valuemax="5" aria-valuenow="0">
+            <span data-step="1"><i></i><b>10</b></span>
+            <span data-step="2"><i></i><b>32</b></span>
+            <span data-step="3"><i></i><b>100</b></span>
+            <span data-step="4"><i></i><b>316</b></span>
+            <span data-step="5"><i></i><b>1 mil</b></span>
+          </div>
+          <div class="frozen-protocol" aria-label="Configuração congelada">
+            <span><b>1.000</b> eventos</span>
+            <span><b>1.000</b> nós</span>
+            <span><b>5</b> cargas</span>
+            <span><b>7×</b> consultas</span>
+          </div>
+        </div>
+      </section>
 
-        <article class="system" data-system="graphify">
-          <span class="system-line" aria-hidden="true"></span>
+      <section class="signal-section" aria-labelledby="signals-title">
+        <header class="section-heading">
           <div>
-            <h2>Graphify</h2>
-            <p>Extração e consulta estrutural de código. Não oferece memória temporal de eventos com histórico, escopo e redaction.</p>
+            <span class="section-code">IRIS / EFFICIENCY SIGNALS</span>
+            <h2 id="signals-title">Eficácia primeiro. Recursos depois.</h2>
           </div>
-          <output id="score-graphify" aria-label="Cobertura do Graphify">—</output>
-        </article>
+          <p>Indicadores do último ponto medido. Nenhum deles substitui os oito gates obrigatórios.</p>
+        </header>
+
+        <div class="signal-grid">
+          <article class="signal-card signal-primary">
+            <span class="signal-index">01</span>
+            <div><span>Cobertura funcional</span><output id="signal-coverage">—</output><p id="signal-coverage-note">Aguardando os oito gates</p></div>
+          </article>
+          <article class="signal-card">
+            <span class="signal-index">02</span>
+            <div><span>Contexto estrutural</span><output id="signal-context">—</output><p id="signal-context-note">Proxy do último ponto</p></div>
+          </article>
+          <article class="signal-card">
+            <span class="signal-index">03</span>
+            <div><span>Latência exata</span><output id="signal-latency">—</output><p id="signal-latency-note">Mediana da Iris</p></div>
+          </article>
+          <article class="signal-card">
+            <span class="signal-index">04</span>
+            <div><span>Ingestão durável</span><output id="signal-ingest">—</output><p id="signal-ingest-note">Persistida e consultável</p></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="systems-section" aria-labelledby="systems-title">
+        <header class="section-heading compact">
+          <div>
+            <span class="section-code">SYSTEMS UNDER TEST</span>
+            <h2 id="systems-title">Três mecanismos. Responsabilidades diferentes.</h2>
+          </div>
+          <p>O padrão de linha acompanha cada sistema em todos os gráficos.</p>
+        </header>
+
+        <div class="systems">
+          <article class="system" data-system="iris_memory">
+            <span class="system-line" aria-hidden="true"></span>
+            <div><span class="system-code">MEMORY CORE</span><h3>Iris Memory</h3><p>Memória temporal, escopo, contexto limitado e exclusão auditável. Extração estrutural nativa ainda pendente.</p><span class="coverage-track" aria-hidden="true"><i id="coverage-iris_memory"></i></span></div>
+            <output id="score-iris_memory" aria-label="Cobertura da Iris Memory">—</output>
+          </article>
+
+          <article class="system" data-system="optmem">
+            <span class="system-line" aria-hidden="true"></span>
+            <div><span class="system-code">EVENT BASELINE</span><h3>OptMem</h3><p>Registro compacto e recuperação textual. Não cobre verdade temporal, isolamento, grafo ou exclusão auditável.</p><span class="coverage-track" aria-hidden="true"><i id="coverage-optmem"></i></span></div>
+            <output id="score-optmem" aria-label="Cobertura do OptMem">—</output>
+          </article>
+
+          <article class="system" data-system="graphify">
+            <span class="system-line" aria-hidden="true"></span>
+            <div><span class="system-code">STRUCTURAL BASELINE</span><h3>Graphify</h3><p>Extração e consulta estrutural de código. Não opera como ledger temporal com histórico, escopo e redaction.</p><span class="coverage-track" aria-hidden="true"><i id="coverage-graphify"></i></span></div>
+            <output id="score-graphify" aria-label="Cobertura do Graphify">—</output>
+          </article>
+        </div>
       </section>
 
       <section id="benchmark-disclosure" class="benchmark-disclosure" data-experimental="false" aria-live="polite">
-        <div class="protocol-status">
-          <strong id="protocol-label">PROTOCOLO</strong>
-          <p id="protocol-detail">Conclusões exigem no mínimo 3 repetições de consulta.</p>
-        </div>
+        <div class="protocol-status"><strong id="protocol-label">PROTOCOLO</strong><p id="protocol-detail">Conclusões exigem no mínimo 3 repetições de consulta.</p></div>
         <div class="methodology-points">
-          <p><strong>Proxy de contexto:</strong> <code>ceil(Unicode code points / 3.5)</code>. Na recuperação exata, Iris mede um JSON rico e OptMem uma linha correspondente; os artefatos são assimétricos.</p>
-          <p><strong>Extração nativa:</strong> evidência de auditoria das fontes congeladas, não uma operação executada neste benchmark.</p>
-          <p><strong>Curvas:</strong> interpolação apenas visual entre marcadores medidos; não cria pontos de medição.</p>
+          <p><strong>Contexto</strong><code>ceil(codepoints / 3.5)</code> é um proxy único aplicado a artefatos assimétricos.</p>
+          <p><strong>Extração nativa</strong>A evidência vem da auditoria das fontes congeladas; não é executada neste teste.</p>
+          <p><strong>Curvas</strong>Marcadores são medições. As linhas entre eles são somente interpolação visual.</p>
         </div>
       </section>
 
-      <section class="charts" aria-label="Gráficos do benchmark">
-        <article class="chart-card">
-          <header>
-            <div><h2>Proxy de contexto · recuperação exata</h2><p><code>ceil(codepoints / 3.5)</code>: JSON rico da Iris versus uma linha do OptMem. Menor é melhor, mas os artefatos são assimétricos.</p></div>
-            <span>proxy</span>
-          </header>
-          <div id="chart-exact-tokens" class="line-chart" aria-label="Tokens na recuperação exata"></div>
-        </article>
+      <section class="curves-section" aria-labelledby="curves-title">
+        <header class="section-heading">
+          <div><span class="section-code">MEASURED CURVES / LIVE</span><h2 id="curves-title">Sete perspectivas de eficiência.</h2></div>
+          <p>Ausência de capacidade aparece como N/D — nunca como zero ou vantagem artificial.</p>
+        </header>
 
-        <article class="chart-card">
-          <header>
-            <div><h2>Proxy de contexto · consulta estrutural</h2><p><code>ceil(codepoints / 3.5)</code> sobre a resposta da travessia em dois saltos. Menor é melhor.</p></div>
-            <span>proxy</span>
-          </header>
-          <div id="chart-graph-tokens" class="line-chart" aria-label="Tokens na consulta estrutural"></div>
-        </article>
+        <div class="charts" aria-label="Gráficos do benchmark">
+          <article class="chart-card" data-direction="lower">
+            <header><div><span class="chart-code">CONTEXT / EXACT</span><h3>Proxy de contexto · recuperação exata</h3><p>JSON com proveniência da Iris versus uma linha correspondente do OptMem.</p></div><span class="metric-unit">proxy ↓</span></header>
+            <div id="chart-exact-tokens" class="line-chart" aria-label="Proxy de contexto na recuperação exata"></div>
+          </article>
 
-        <article class="chart-card">
-          <header>
-            <div><h2>Latência · recuperação exata</h2><p>Mediana das consultas cronometradas em processo novo. Menor é melhor.</p></div>
-            <span>ms</span>
-          </header>
-          <div id="chart-exact-latency" class="line-chart" aria-label="Latência da recuperação exata"></div>
-        </article>
+          <article class="chart-card" data-direction="lower">
+            <header><div><span class="chart-code">CONTEXT / GRAPH</span><h3>Proxy de contexto · consulta estrutural</h3><p>Resposta correta da travessia em dois saltos. Menor é melhor.</p></div><span class="metric-unit">proxy ↓</span></header>
+            <div id="chart-graph-tokens" class="line-chart" aria-label="Proxy de contexto na consulta estrutural"></div>
+          </article>
 
-        <article class="chart-card">
-          <header>
-            <div><h2>Latência · consulta estrutural</h2><p>Mediana da resposta correta ao percurso de dois saltos. Menor é melhor.</p></div>
-            <span>ms</span>
-          </header>
-          <div id="chart-graph-latency" class="line-chart" aria-label="Latência da consulta estrutural"></div>
-        </article>
+          <article class="chart-card" data-direction="lower">
+            <header><div><span class="chart-code">TIME / EXACT</span><h3>Latência · recuperação exata</h3><p>Mediana das consultas cronometradas em processo novo.</p></div><span class="metric-unit">ms ↓</span></header>
+            <div id="chart-exact-latency" class="line-chart" aria-label="Latência da recuperação exata"></div>
+          </article>
 
-        <article class="chart-card">
-          <header>
-            <div><h2>Ingestão durável</h2><p>Eventos persistidos e prontos para consulta por segundo. Maior é melhor.</p></div>
-            <span>itens/s</span>
-          </header>
-          <div id="chart-ingest" class="line-chart" aria-label="Vazão da ingestão durável"></div>
-        </article>
+          <article class="chart-card" data-direction="lower">
+            <header><div><span class="chart-code">TIME / GRAPH</span><h3>Latência · consulta estrutural</h3><p>Mediana da resposta correta ao percurso de dois saltos.</p></div><span class="metric-unit">ms ↓</span></header>
+            <div id="chart-graph-latency" class="line-chart" aria-label="Latência da consulta estrutural"></div>
+          </article>
 
-        <article class="chart-card">
-          <header>
-            <div><h2>Artefato de ingestão/evento</h2><p>Bytes do artefato de ingestão atribuídos a cada evento. Menor é melhor.</p></div>
-            <span>B/evento</span>
-          </header>
-          <div id="chart-storage-item" class="line-chart" aria-label="Armazenamento do artefato de ingestão por evento"></div>
-        </article>
+          <article class="chart-card" data-direction="higher">
+            <header><div><span class="chart-code">WRITE / DURABLE</span><h3>Ingestão durável</h3><p>Eventos persistidos e prontos para consulta por segundo.</p></div><span class="metric-unit">itens/s ↑</span></header>
+            <div id="chart-ingest" class="line-chart" aria-label="Vazão da ingestão durável"></div>
+          </article>
 
-        <article class="chart-card chart-card-wide">
-          <header>
-            <div><h2>Armazenamento total</h2><p>Tamanho do artefato produzido em cada carga. Os sistemas armazenam responsabilidades diferentes.</p></div>
-            <span>bytes</span>
-          </header>
-          <div id="chart-storage-total" class="line-chart" aria-label="Armazenamento total dos artefatos"></div>
-        </article>
+          <article class="chart-card" data-direction="lower">
+            <header><div><span class="chart-code">DISK / UNIT</span><h3>Artefato de ingestão por evento</h3><p>Bytes do artefato de ingestão atribuídos a cada evento.</p></div><span class="metric-unit">B/evento ↓</span></header>
+            <div id="chart-storage-item" class="line-chart" aria-label="Armazenamento do artefato de ingestão por evento"></div>
+          </article>
+
+          <article class="chart-card chart-card-wide" data-direction="lower">
+            <header><div><span class="chart-code">DISK / TOTAL</span><h3>Armazenamento total</h3><p>Tamanho do artefato produzido em cada carga; as responsabilidades armazenadas não são equivalentes.</p></div><span class="metric-unit">bytes ↓</span></header>
+            <div id="chart-storage-total" class="line-chart" aria-label="Armazenamento total dos artefatos"></div>
+          </article>
+        </div>
       </section>
     </main>
   </body>

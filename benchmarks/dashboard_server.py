@@ -9,6 +9,7 @@ measurement events to the browser with Server-Sent Events.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -39,6 +40,8 @@ RUNTIME_ROOT = PROJECT_ROOT / "benchmark-results"
 DEFAULT_PID_PATH = RUNTIME_ROOT / "dashboard.pid"
 DEFAULT_LOG_PATH = RUNTIME_ROOT / "dashboard.log"
 MAX_REQUEST_BYTES = 16_384
+MIN_QUERY_REPEATS_FOR_CONCLUSION = 3
+SOURCE_AUDIT_PATH = PROJECT_ROOT / "docs" / "SOURCE_AUDIT.md"
 
 SYSTEM_LABELS = {
     "iris_memory": "Iris Memory",
@@ -70,6 +73,35 @@ def _load_baseline() -> ModuleType:
 
 
 BASELINE = _load_baseline()
+
+
+def _runtime_source_manifest_sha256() -> str:
+    paths = [
+        Path(__file__).resolve(),
+        Path(__file__).with_name("compare_baselines.py").resolve(),
+        *(PROJECT_ROOT / "src" / "iris_memory").rglob("*.py"),
+        *(ASSET_ROOT / name for name in ("index.html", "app.js", "styles.css", "cinematic.css")),
+    ]
+    digest = hashlib.sha256()
+    for path in sorted(paths):
+        relative = path.relative_to(PROJECT_ROOT).as_posix().encode()
+        content = path.read_bytes()
+        digest.update(len(relative).to_bytes(8, "big"))
+        digest.update(relative)
+        digest.update(len(content).to_bytes(8, "big"))
+        digest.update(content)
+    return digest.hexdigest()
+
+
+LOADED_RUNTIME_SOURCE_MANIFEST_SHA256 = _runtime_source_manifest_sha256()
+
+
+def _dashboard_source_snapshot() -> dict[str, Any]:
+    return {
+        "git": BASELINE._git_provenance(PROJECT_ROOT),
+        "runtime_source_manifest_sha256": _runtime_source_manifest_sha256(),
+        "frozen_source_audit_sha256": BASELINE._sha256_file(SOURCE_AUDIT_PATH),
+    }
 
 
 def _utc_now() -> str:
@@ -112,7 +144,7 @@ def _independent_gates(
 ) -> dict[str, dict[str, bool]]:
     return {
         "iris_memory": {
-            "event_ingest": iris["event_ingest"].get("query_ready_after_ingest", False),
+            "event_ingest": BASELINE._ingest_qualifies(iris["event_ingest"]),
             "exact_event_retrieval": iris["exact_retrieval"]["correct"],
             "temporal_truth": (
                 iris["temporal_retrieval"]["historical_correct"]
@@ -123,22 +155,20 @@ def _independent_gates(
             # not yet extract a production graph from source by itself.
             "native_structural_extraction": False,
             "structural_two_hop": iris["graph_two_hop"]["correct"],
-            "bounded_context": iris["bounded_context"]["supported"],
+            "bounded_context": iris["bounded_context"].get("correct", False),
             "audited_redaction": (
                 iris["audited_redaction"]["payload_absent_from_retrieval"]
                 and iris["audited_redaction"]["chain_valid"]
             ),
         },
         "optmem": {
-            "event_ingest": optmem["event_ingest"].get(
-                "query_ready_after_ingest", False
-            ),
+            "event_ingest": BASELINE._ingest_qualifies(optmem["event_ingest"]),
             "exact_event_retrieval": optmem["exact_retrieval"]["correct"],
             "temporal_truth": False,
             "scope_isolation": False,
             "native_structural_extraction": False,
             "structural_two_hop": False,
-            "bounded_context": optmem["bounded_context"]["supported"],
+            "bounded_context": optmem["bounded_context"].get("correct", False),
             "audited_redaction": False,
         },
         "graphify": {
@@ -148,7 +178,7 @@ def _independent_gates(
             "scope_isolation": False,
             "native_structural_extraction": True,
             "structural_two_hop": graphify["graph_two_hop"]["correct"],
-            "bounded_context": graphify["bounded_context"]["supported"],
+            "bounded_context": graphify["bounded_context"].get("correct", False),
             "audited_redaction": False,
         },
     }
@@ -171,6 +201,8 @@ def _qualification(gates: dict[str, dict[str, bool]]) -> dict[str, dict[str, Any
 def _event_storage_per_item(system: str, data: dict[str, Any]) -> float | None:
     storage = data.get("storage", {})
     if system == "iris_memory":
+        if "event_store_bytes_per_event" in storage:
+            return float(storage["event_store_bytes_per_event"])
         if "event_ledger_bytes_per_event" in storage:
             return float(storage["event_ledger_bytes_per_event"])
         items = data.get("event_ingest", {}).get("items") or 0
@@ -181,11 +213,116 @@ def _event_storage_per_item(system: str, data: dict[str, Any]) -> float | None:
     return None
 
 
+def _dashboard_provenance(
+    *,
+    optmem: dict[str, Any],
+    graphify: dict[str, Any],
+    graphify_bin: Path,
+    source_start: dict[str, Any],
+) -> dict[str, Any]:
+    """Bind a dashboard decision to the exact audited sources it executed."""
+
+    provenance = BASELINE._artifact_provenance(
+        iris_repo=PROJECT_ROOT,
+        graphify_bin=graphify_bin,
+        optmem_commit=optmem["commit"],
+        optmem_tree_hash=optmem["tree_hash"],
+        optmem_tracked_dirty=optmem["tracked_dirty"],
+        optmem_memo_sha256=optmem["memo_sha256"],
+        optmem_allowed_untracked_count=optmem["allowed_untracked_count"],
+        optmem_allowed_untracked_status_sha256=optmem[
+            "allowed_untracked_status_sha256"
+        ],
+        graphify_commit=graphify["commit"],
+        graphify_tree_hash=graphify["tree_hash"],
+        graphify_dirty=graphify["dirty"],
+        graphify_runtime_package_sha256=graphify["runtime_package_sha256"],
+        graphify_runtime_environment=graphify["runtime_environment"],
+        graphify_runtime_environment_sha256=graphify[
+            "runtime_environment_sha256"
+        ],
+        graphify_version=graphify["version"],
+    )
+    source_end = _dashboard_source_snapshot()
+    start_git = source_start["git"]
+    end_git = source_end["git"]
+    git_unchanged = all(
+        start_git.get(key) == end_git.get(key)
+        for key in ("commit", "dirty", "dirty_entry_count", "status_sha256")
+    )
+    runtime_unchanged = (
+        LOADED_RUNTIME_SOURCE_MANIFEST_SHA256
+        == source_start["runtime_source_manifest_sha256"]
+        == source_end["runtime_source_manifest_sha256"]
+    )
+    audit_unchanged = (
+        source_start["frozen_source_audit_sha256"]
+        == source_end["frozen_source_audit_sha256"]
+    )
+    iris = provenance["iris_memory"]
+    iris["commit_reproduces_executed_source"] = (
+        iris["commit_reproduces_executed_source"]
+        and start_git.get("commit_reproduces_executed_source") is True
+        and git_unchanged
+        and runtime_unchanged
+    )
+    iris["dashboard_execution_identity"] = {
+        "loaded_runtime_source_manifest_sha256": (
+            LOADED_RUNTIME_SOURCE_MANIFEST_SHA256
+        ),
+        "run_start_runtime_source_manifest_sha256": source_start[
+            "runtime_source_manifest_sha256"
+        ],
+        "run_end_runtime_source_manifest_sha256": source_end[
+            "runtime_source_manifest_sha256"
+        ],
+        "run_start_git": start_git,
+        "run_end_git": end_git,
+        "git_unchanged_during_run": git_unchanged,
+        "loaded_source_matches_start_and_end": runtime_unchanged,
+    }
+    provenance["frozen_source_audit"] = {
+        "repository_path": "docs/SOURCE_AUDIT.md",
+        "sha256": (
+            source_start["frozen_source_audit_sha256"]
+            if audit_unchanged
+            else None
+        ),
+        "run_start_sha256": source_start["frozen_source_audit_sha256"],
+        "run_end_sha256": source_end["frozen_source_audit_sha256"],
+        "unchanged_during_run": audit_unchanged,
+        "executed_in_benchmark": False,
+    }
+    return provenance
+
+
+def _dashboard_decision_eligibility(
+    *, config: dict[str, int], provenance: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    protocol = BASELINE._measurement_protocol(config["repeats"])
+    eligibility = BASELINE._decision_eligibility(protocol, provenance)
+    audit = provenance.get("frozen_source_audit", {})
+    reasons = list(eligibility["reasons"])
+    if not audit.get("sha256"):
+        reasons.append("frozen_source_audit_is_not_hash_bound")
+    eligibility = {
+        **eligibility,
+        "eligible": not reasons,
+        "reasons": reasons,
+        "requires": [
+            *eligibility["requires"],
+            "sha256_bound_frozen_source_audit",
+        ],
+    }
+    return protocol, eligibility
+
+
 def _assemble_result(
     *,
     iris: dict[str, Any],
     optmem: dict[str, Any],
     graphify: dict[str, Any],
+    provenance: dict[str, Any],
     config: dict[str, int],
     elapsed_seconds: float,
 ) -> dict[str, Any]:
@@ -206,11 +343,43 @@ def _assemble_result(
         100 * token_gap / iris_graph_tokens if iris_graph_tokens and token_gap > 0 else 0.0
     )
 
-    if qualified:
+    baseline_protocol, decision_eligibility = _dashboard_decision_eligibility(
+        config=config,
+        provenance=provenance,
+    )
+    experimental = baseline_protocol["exploratory"]
+    conclusion_eligible = decision_eligibility["eligible"]
+    if experimental:
+        decision = {
+            "status": "experimental",
+            "winner": None,
+            "closest": None,
+            "ranking": None,
+            "headline": "EXPERIMENTAL — sem conclusão ou ranking",
+            "detail": (
+                f"A execução usou {config['repeats']} repetição(ões) de consulta; "
+                f"são necessárias ao menos {MIN_QUERY_REPEATS_FOR_CONCLUSION}. "
+                "Os pontos servem somente para diagnóstico."
+            ),
+        }
+    elif not conclusion_eligible:
+        decision = {
+            "status": "unreproducible",
+            "winner": None,
+            "closest": None,
+            "ranking": None,
+            "headline": "DIAGNÓSTICO — proveniência inelegível",
+            "detail": (
+                "A amostragem é suficiente, mas a execução não está ligada a "
+                "fontes limpas e reproduzíveis; nenhum ranking foi emitido."
+            ),
+        }
+    elif qualified:
         decision = {
             "status": "qualified",
             "winner": qualified[0] if len(qualified) == 1 else None,
             "closest": closest,
+            "ranking": None,
             "headline": "Existe sistema independente qualificado",
             "detail": (
                 f"{SYSTEM_LABELS[qualified[0]]} passou todos os gates obrigatórios."
@@ -223,6 +392,7 @@ def _assemble_result(
             "status": "gap",
             "winner": None,
             "closest": closest,
+            "ranking": None,
             "headline": "Nenhum dos três é completo de forma independente",
             "detail": (
                 "Iris Memory é o mais próximo, mas ainda depende de uma projeção "
@@ -231,11 +401,53 @@ def _assemble_result(
         }
 
     return {
-        "schema": "iris-independent-dashboard-v1",
+        "schema": "iris-independent-dashboard-v2",
         "mode": "independent_systems_only",
         "generated_at": _utc_now(),
         "elapsed_seconds": elapsed_seconds,
         "config": config,
+        "provenance": provenance,
+        "measurement_protocol": {
+            "query_repeats": config["repeats"],
+            "minimum_query_repeats_for_conclusion": (
+                MIN_QUERY_REPEATS_FOR_CONCLUSION
+            ),
+            "experimental": experimental,
+            "median_ci95_available": baseline_protocol[
+                "median_ci95_available"
+            ],
+            "conclusion_eligible": conclusion_eligible,
+            "ineligibility_reasons": decision_eligibility["reasons"],
+        },
+        "methodology": {
+            "context_token_proxy": {
+                "formula": "ceil(Unicode code points / 3.5)",
+                "is_model_tokenizer": False,
+                "exact_retrieval_payloads": {
+                    "iris_memory": "rich JSON retrieval response",
+                    "optmem": "matching recall line",
+                    "graphify": None,
+                },
+                "comparison_note": (
+                    "The same proxy is applied to asymmetric artifacts: Iris Memory "
+                    "returns rich JSON while OptMem returns one matching line."
+                ),
+            },
+            "native_structural_extraction": {
+                "evidence": "frozen_source_audit",
+                "evidence_sha256": provenance["frozen_source_audit"]["sha256"],
+                "executed_in_benchmark": False,
+                "finding_by_system": {
+                    name: values["native_structural_extraction"]
+                    for name, values in gates.items()
+                },
+            },
+            "chart_series": {
+                "line": "visual_interpolation_between_measured_points",
+                "measured_points": "markers_only",
+                "synthetic_measurements": False,
+            },
+        },
         "systems": systems,
         "independent_readiness": {
             "gate_labels": INDEPENDENT_GATE_LABELS,
@@ -244,7 +456,8 @@ def _assemble_result(
             "decision": decision,
             "evidence_note": (
                 "The six original runtime probes are measured. Native structural "
-                "extraction is an architecture-readiness gate from the frozen source audit."
+                "extraction was not executed: it is an architecture-readiness gate "
+                "from the frozen source audit."
             ),
         },
         "token_efficiency": {
@@ -364,6 +577,7 @@ def _run_comparison(
     graphify_bin: Path,
     publish: Publish,
 ) -> dict[str, Any]:
+    source_start = _dashboard_source_snapshot()
     started = time.perf_counter()
     event_points = _sweep_values(
         config["events"], minimum=10, samples=config["samples"]
@@ -405,12 +619,20 @@ def _run_comparison(
             publish(
                 {"kind": "phase", "system": "iris_memory", "status": "running"}
             )
+            _log(publish, "[INGESTÃO] amostras alternadas em stores novos")
+            ingest_samples, _ingest_orders = BASELINE._measure_ingest_trials(
+                root / f"ingest-trials-{index}",
+                event_count=event_count,
+                repeats=max(3, config["repeats"]),
+                optmem_repo=optmem_repo,
+            )
             _log(publish, "[IRIS] ingestão, verdade temporal e consulta")
             iris = BASELINE._iris_results(
                 root / f"iris-{index}",
                 graph_path,
                 event_count=event_count,
                 repeats=config["repeats"],
+                ingest_seconds_samples=ingest_samples["iris_memory"],
             )
             publish({"kind": "system", "system": "iris_memory", "data": iris})
             _log(
@@ -428,6 +650,7 @@ def _run_comparison(
                 root / f"optmem-{index}",
                 event_count=event_count,
                 repeats=config["repeats"],
+                ingest_seconds_samples=ingest_samples["optmem"],
             )
             publish({"kind": "system", "system": "optmem", "data": optmem})
             _log(
@@ -474,10 +697,17 @@ def _run_comparison(
         for system in SYSTEM_LABELS:
             publish({"kind": "phase", "system": system, "status": "complete"})
 
+    provenance = _dashboard_provenance(
+        optmem=optmem,
+        graphify=graphify,
+        graphify_bin=graphify_bin,
+        source_start=source_start,
+    )
     result = _assemble_result(
         iris=iris,
         optmem=optmem,
         graphify=graphify,
+        provenance=provenance,
         config=config,
         elapsed_seconds=time.perf_counter() - started,
     )
@@ -500,6 +730,7 @@ class DashboardRuntime:
             "phase": None,
             "systems": {},
             "series": [],
+            "point_total": 5,
             "result": None,
             "error": None,
             "defaults": {
@@ -543,10 +774,12 @@ class DashboardRuntime:
                 self._state["systems"][event["system"]] = event["data"]
             elif kind == "sample":
                 self._state["series"].append(event["sample"])
+                self._state["point_total"] = event["total"]
             elif kind == "complete":
                 self._state.update(
                     status="complete",
                     phase=None,
+                    point_total=len(event["result"].get("benchmark_series", ())),
                     result=event["result"],
                     error=None,
                 )
@@ -578,6 +811,7 @@ class DashboardRuntime:
                 "phase": None,
                 "systems": {},
                 "series": [],
+                "point_total": config["samples"],
                 "result": None,
                 "error": None,
                 "config": config,
@@ -625,6 +859,7 @@ class DashboardRuntime:
 def _handler(runtime: DashboardRuntime) -> type[BaseHTTPRequestHandler]:
     class DashboardHandler(BaseHTTPRequestHandler):
         server_version = "IrisBenchmarkDashboard/1"
+        protocol_version = "HTTP/1.1"
 
         def _headers(self, *, content_type: str, length: int | None = None) -> None:
             self.send_header("Content-Type", content_type)
@@ -668,6 +903,8 @@ def _handler(runtime: DashboardRuntime) -> type[BaseHTTPRequestHandler]:
                 self._static("app.js", "text/javascript; charset=utf-8")
             elif path == "/styles.css":
                 self._static("styles.css", "text/css; charset=utf-8")
+            elif path == "/cinematic.css":
+                self._static("cinematic.css", "text/css; charset=utf-8")
             elif path == "/api/state":
                 self._json(HTTPStatus.OK, runtime.snapshot())
             elif path == "/api/events":
@@ -710,6 +947,26 @@ def _handler(runtime: DashboardRuntime) -> type[BaseHTTPRequestHandler]:
             if urlsplit(self.path).path != "/api/run":
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
+            origin = self.headers.get("Origin")
+            port = self.server.server_address[1]
+            allowed_origins = {
+                f"http://127.0.0.1:{port}",
+                f"http://localhost:{port}",
+                f"http://[::1]:{port}",
+            }
+            if origin is not None and origin.rstrip("/") not in allowed_origins:
+                self._json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "cross-origin benchmark runs are forbidden"},
+                )
+                return
+            content_type = self.headers.get("Content-Type", "")
+            if content_type.partition(";")[0].strip().casefold() != "application/json":
+                self._json(
+                    HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                    {"error": "Content-Type must be application/json"},
+                )
+                return
             try:
                 size = int(self.headers.get("Content-Length", "0"))
             except ValueError:
@@ -748,9 +1005,23 @@ class DashboardHTTPServer(ThreadingHTTPServer):
 
 
 def _default_graphify_bin() -> Path | None:
-    local = PROJECT_ROOT / ".venv" / "bin" / "graphify"
-    if local.is_file():
-        return local
+    configured = os.environ.get("IRIS_GRAPHIFY_BIN")
+    candidates = [
+        Path(configured).expanduser() if configured else None,
+        (
+            Path.home()
+            / ".graphify"
+            / "repos"
+            / "Graphify-Labs"
+            / "graphify"
+            / ".venv"
+            / "bin"
+            / "graphify"
+        ),
+    ]
+    frozen = next((path for path in candidates if path and path.is_file()), None)
+    if frozen is not None:
+        return frozen
     resolved = shutil.which("graphify")
     return Path(resolved) if resolved else None
 
@@ -774,36 +1045,95 @@ def _read_running_pid(pid_path: Path) -> int | None:
     except (OSError, ProcessLookupError):
         return None
     proc_cmdline = Path(f"/proc/{pid}/cmdline")
-    if proc_cmdline.exists():
-        try:
-            command = proc_cmdline.read_bytes().replace(b"\0", b" ")
-        except OSError:
-            return None
-        if b"dashboard_server.py" not in command:
-            return None
+    # A reused PID must never authorize SIGTERM against an unrelated process.
+    # Without a trusted process-identity source, daemon control fails closed.
+    if not proc_cmdline.exists():
+        return None
+    try:
+        command = proc_cmdline.read_bytes().replace(b"\0", b" ")
+    except OSError:
+        return None
+    if b"dashboard_server.py" not in command:
+        return None
     return pid
 
 
-def _health_available(host: str, port: int) -> bool:
+def _health_payload(host: str, port: int) -> dict[str, Any] | None:
     connect_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
     try:
         with socket.create_connection((connect_host, port), timeout=0.25) as connection:
             connection.sendall(
                 b"GET /api/health HTTP/1.0\r\nHost: localhost\r\n\r\n"
             )
-            return b" 200 " in connection.recv(64)
-    except OSError:
-        return False
+            response = connection.makefile("rb")
+            status_line = response.readline(4_096)
+            if b" 200 " not in status_line:
+                return None
+            content_length: int | None = None
+            while True:
+                header = response.readline(8_192)
+                if header in {b"\r\n", b"\n", b""}:
+                    break
+                name, separator, value = header.partition(b":")
+                if separator and name.strip().lower() == b"content-length":
+                    content_length = int(value.strip())
+            body = response.read(content_length) if content_length is not None else response.read()
+            payload = json.loads(body)
+            return payload if isinstance(payload, dict) else None
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+
+
+def _health_available(host: str, port: int) -> bool:
+    return _health_payload(host, port) is not None
+
+
+def _health_matches_pid(host: str, port: int, pid: int) -> bool:
+    payload = _health_payload(host, port)
+    server_pid = payload.get("server_pid") if payload is not None else None
+    return (
+        payload is not None
+        and payload.get("status") == "ok"
+        and isinstance(server_pid, int)
+        and not isinstance(server_pid, bool)
+        and server_pid == pid
+    )
+
+
+def _process_identity_available() -> bool:
+    """Return whether daemon lifecycle can prove PID ownership safely."""
+
+    return Path(f"/proc/{os.getpid()}/cmdline").is_file()
 
 
 def _launch_daemon(args: argparse.Namespace) -> int:
+    if not _process_identity_available():
+        print(
+            "Modo --daemon indisponível sem identidade de processo via /proc; "
+            "execute em primeiro plano.",
+            file=sys.stderr,
+        )
+        return 2
     running = _read_running_pid(args.pid_file)
     url = f"http://{args.host}:{args.port}"
-    if running is not None and _health_available(args.host, args.port):
-        print(f"Dashboard já está ativo (PID {running}): {url}")
-        if args.open:
-            webbrowser.open(url)
-        return 0
+    if running is not None:
+        if _health_matches_pid(args.host, args.port, running):
+            print(f"Dashboard já está ativo (PID {running}): {url}")
+            if args.open:
+                webbrowser.open(url)
+            return 0
+        print(
+            "Recusado: o PID registrado não corresponde ao servidor dessa porta; "
+            "o pid-file foi preservado.",
+            file=sys.stderr,
+        )
+        return 1
+    if _health_available(args.host, args.port):
+        print(
+            "Recusado: a porta já responde por outro servidor; o pid-file não foi alterado.",
+            file=sys.stderr,
+        )
+        return 1
 
     args.pid_file.parent.mkdir(parents=True, exist_ok=True)
     args.log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -834,24 +1164,38 @@ def _launch_daemon(args: argparse.Namespace) -> int:
     for _ in range(50):
         if process.poll() is not None:
             break
-        if _health_available(args.host, args.port):
+        if _health_matches_pid(args.host, args.port, process.pid):
             print(f"Dashboard ativo em segundo plano (PID {process.pid}): {url}")
             print(f"Log: {args.log_file}")
             if args.open:
                 webbrowser.open(url)
             return 0
         time.sleep(0.1)
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=2)
     args.pid_file.unlink(missing_ok=True)
     print(f"Falha ao iniciar o dashboard. Consulte {args.log_file}", file=sys.stderr)
     return 1
 
 
-def _stop_daemon(pid_path: Path) -> int:
+def _stop_daemon(pid_path: Path, *, host: str, port: int) -> int:
     pid = _read_running_pid(pid_path)
     if pid is None:
         pid_path.unlink(missing_ok=True)
         print("Dashboard já está parado.")
         return 0
+    if not _health_matches_pid(host, port, pid):
+        print(
+            "Recusado: o PID registrado não corresponde ao servidor dessa porta; "
+            "nenhum processo foi encerrado e o pid-file foi preservado.",
+            file=sys.stderr,
+        )
+        return 1
     os.kill(pid, signal.SIGTERM)
     for _ in range(50):
         try:
@@ -880,10 +1224,10 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.stop:
-        return _stop_daemon(args.pid_file)
+        return _stop_daemon(args.pid_file, host=args.host, port=args.port)
     if args.status:
         pid = _read_running_pid(args.pid_file)
-        if pid is not None and _health_available(args.host, args.port):
+        if pid is not None and _health_matches_pid(args.host, args.port, pid):
             print(f"Dashboard ativo (PID {pid}): http://{args.host}:{args.port}")
             return 0
         print("Dashboard parado.")

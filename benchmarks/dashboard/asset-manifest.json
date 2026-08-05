@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "projectId": "iris-efficiency-observatory",
+  "budgets": {
+    "maxInitialVideoMbMobile": 0,
+    "maxInitialVideoMbDesktop": 0
+  },
+  "assets": []
+}

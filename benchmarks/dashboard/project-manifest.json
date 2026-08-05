@@ -1,0 +1,81 @@
+{
+  "project": {
+    "id": "iris-efficiency-observatory",
+    "brand": "KaymaSoft / IRIS",
+    "type": "internal-software-dashboard",
+    "language": "pt-BR",
+    "objective": "Medir a eficiência da Iris Memory com evidência comparável e reproduzível",
+    "audience": "Engenharia e direção técnica da KaymaSoft",
+    "offer": "Plataforma local de medição de eficácia, tokens, latência, ingestão e armazenamento",
+    "primaryCta": {
+      "label": "Start",
+      "destination": "/api/run"
+    },
+    "secondaryCta": {
+      "label": "Não aplicável",
+      "destination": "not-applicable"
+    }
+  },
+  "creative": {
+    "concept": "Observatório técnico: a execução atravessa cinco cargas e deixa um rastro luminoso de evidência",
+    "mood": ["preciso", "imersivo", "operacional", "sóbrio"],
+    "palette": {
+      "iris": "#6556ff",
+      "optmem": "#008dff",
+      "graphify": "#14d9ef",
+      "background": "#050713"
+    },
+    "references": ["Instrumentação científica", "telemetria de missão", "curvas técnicas em tempo real"],
+    "forbiddenElements": ["hero publicitário", "claims inventados", "verde de marca", "vídeo decorativo", "3D", "scroll sequestrado"]
+  },
+  "motion": {
+    "intensity": "medium",
+    "preferredMode": "deterministic-motion",
+    "reducedMotionRequired": true,
+    "audio": "off",
+    "heroLoopSeconds": 0
+  },
+  "mobile": {
+    "priority": true,
+    "strategy": "compatibility-fallback; product validation remains desktop-first by explicit request",
+    "noHoverDependency": true,
+    "noScrollHijacking": true,
+    "lowBandwidthRequired": true,
+    "touchFirst": false,
+    "verticalMediaPreferred": false
+  },
+  "media": {
+    "useClientAssetsFirst": true,
+    "clientAssetsAvailable": false,
+    "allowGeneratedImages": false,
+    "allowGeneratedVideo": false,
+    "generationBudget": "none",
+    "rightsStatus": "not-applicable",
+    "allowedConnectors": []
+  },
+  "performanceBudget": {
+    "targetLcpSeconds": 1.5,
+    "maxInitialVideoMbMobile": 0,
+    "maxInitialVideoMbDesktop": 0,
+    "maxTotalJsKbGzip": 60,
+    "allowWebglMobile": false
+  },
+  "technical": {
+    "target": "existing vanilla HTML/CSS/JS dashboard",
+    "deployment": "local daemon on 127.0.0.1:8765",
+    "analytics": "none",
+    "formDestination": "not-applicable",
+    "accessibilityTarget": "WCAG-AA"
+  },
+  "commercial": {
+    "package": "internal-tool",
+    "revisionRounds": 1,
+    "whiteLabel": false
+  },
+  "approvals": {
+    "scope": true,
+    "concept": false,
+    "media": false,
+    "publish": false
+  }
+}

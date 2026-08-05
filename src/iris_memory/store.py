@@ -6,13 +6,14 @@ import hashlib
 import json
 import sqlite3
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from pathlib import Path
 from typing import Any
 
-from .models import Event, Fact, Redaction
+from .models import Event, EventDraft, Fact, Redaction
 from .schema import APPLICATION_ID, DDL, SCHEMA_FINGERPRINT, SCHEMA_VERSION
 
 
@@ -51,6 +52,22 @@ def sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _normalize_cached_timestamp(
+    value: str,
+    *,
+    cache: dict[tuple[str, bool], str],
+    end_of_day: bool = False,
+) -> str:
+    if not isinstance(value, str):
+        raise ValueError("timestamps must be ISO-8601 text")
+    key = (value, end_of_day)
+    result = cache.get(key)
+    if result is None:
+        result = normalize_timestamp(value, end_of_day=end_of_day)
+        cache[key] = result
+    return result
+
+
 def _event_payload(
     *,
     event_id: str,
@@ -82,6 +99,22 @@ def _event_payload(
             "valid_to": valid_to,
         }
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedEvent:
+    content: str
+    project: str
+    kind: str
+    source_uri: str | None
+    observed_at: str
+    valid_from: str | None
+    valid_to: str | None
+    importance: float
+    metadata_json: str
+    content_hash: str
+    source_uri_hash: str
+    metadata_hash: str
 
 
 class MemoryStore:
@@ -174,6 +207,28 @@ class MemoryStore:
         return connection
 
     @staticmethod
+    def _validated_ledger_state(
+        connection: sqlite3.Connection,
+    ) -> tuple[sqlite3.Row, int]:
+        state = connection.execute(
+            "SELECT event_count, head_hash FROM ledger_state WHERE id = 1"
+        ).fetchone()
+        if state is None:
+            raise ValueError("ledger state is missing")
+        shape = connection.execute(
+            "SELECT count(*) AS count, coalesce(max(seq), 0) AS max_seq FROM events"
+        ).fetchone()
+        if shape["count"] != state["event_count"]:
+            raise ValueError("ledger event count does not match its checkpoint")
+        tail = connection.execute(
+            "SELECT record_hash FROM events ORDER BY seq DESC LIMIT 1"
+        ).fetchone()
+        expected_head = tail["record_hash"] if tail is not None else "0" * 64
+        if state["head_hash"] != expected_head:
+            raise ValueError("ledger head hash does not match its tail")
+        return state, shape["max_seq"]
+
+    @staticmethod
     def _append_event_in_connection(
         connection: sqlite3.Connection,
         *,
@@ -192,14 +247,7 @@ class MemoryStore:
         content_hash = sha256_text(content)
         source_uri_hash = sha256_text(canonical_json(source_uri))
         metadata_hash = sha256_text(metadata_json)
-        state = connection.execute(
-            "SELECT event_count, head_hash FROM ledger_state WHERE id = 1"
-        ).fetchone()
-        if state is None:
-            raise ValueError("ledger state is missing")
-        previous = connection.execute("SELECT count(*) AS count FROM events").fetchone()
-        if previous["count"] != state["event_count"]:
-            raise ValueError("ledger event count does not match its checkpoint")
+        state, _previous_max_seq = MemoryStore._validated_ledger_state(connection)
         prev_hash = state["head_hash"]
         payload = _event_payload(
             event_id=event_id,
@@ -246,7 +294,7 @@ class MemoryStore:
             """,
             (event_id, content, source_uri, metadata_json),
         )
-        MemoryStore._index_document(
+        MemoryStore._insert_document(
             connection,
             doc_type="event",
             doc_id=event_id,
@@ -340,6 +388,373 @@ class MemoryStore:
             (doc_type, doc_id, project, text),
         )
 
+    @staticmethod
+    def _insert_document(
+        connection: sqlite3.Connection,
+        *,
+        doc_type: str,
+        doc_id: str,
+        project: str,
+        text: str,
+    ) -> None:
+        """Index a document whose identity is guaranteed to be new."""
+
+        connection.execute(
+            "INSERT INTO search_fts(doc_type, doc_id, project, text) VALUES (?, ?, ?, ?)",
+            (doc_type, doc_id, project, text),
+        )
+
+    @staticmethod
+    def _prepare_event(
+        draft: EventDraft,
+        *,
+        default_observed_at: str,
+        timestamp_cache: dict[tuple[str, bool], str],
+    ) -> _PreparedEvent:
+        if not isinstance(draft, EventDraft):
+            raise ValueError("batch items must be EventDraft values")
+        if not isinstance(draft.content, str):
+            raise ValueError("event content must be text")
+        if not isinstance(draft.project, str) or not isinstance(draft.kind, str):
+            raise ValueError("project and kind must be text")
+        if draft.source_uri is not None and not isinstance(draft.source_uri, str):
+            raise ValueError("source_uri must be text or null")
+        if not draft.content.strip():
+            raise ValueError("event content cannot be empty")
+
+        project = draft.project.strip()
+        kind = draft.kind.strip()
+        if not project or not kind:
+            raise ValueError("project and kind cannot be empty")
+        if (
+            isinstance(draft.importance, bool)
+            or not isinstance(draft.importance, (int, float))
+            or not 0.0 <= draft.importance <= 1.0
+        ):
+            raise ValueError("importance must be between 0 and 1")
+        importance = float(draft.importance)
+
+        observed_source = draft.observed_at or default_observed_at
+        observed_at = _normalize_cached_timestamp(observed_source, cache=timestamp_cache)
+        valid_from = (
+            _normalize_cached_timestamp(draft.valid_from, cache=timestamp_cache)
+            if draft.valid_from
+            else None
+        )
+        valid_to = (
+            _normalize_cached_timestamp(draft.valid_to, cache=timestamp_cache)
+            if draft.valid_to
+            else None
+        )
+        effective_start = valid_from or observed_at
+        if valid_to is not None and valid_to <= effective_start:
+            raise ValueError("valid_to must be later than valid_from/observed_at")
+
+        metadata = draft.metadata if draft.metadata is not None else {}
+        if not isinstance(metadata, Mapping):
+            raise ValueError("event metadata must be a JSON object")
+        try:
+            metadata_json = "{}" if not metadata else canonical_json(dict(metadata))
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise ValueError("event metadata must be JSON serializable") from exc
+
+        return _PreparedEvent(
+            content=draft.content,
+            project=project,
+            kind=kind,
+            source_uri=draft.source_uri,
+            observed_at=observed_at,
+            valid_from=valid_from,
+            valid_to=valid_to,
+            importance=importance,
+            metadata_json=metadata_json,
+            content_hash=sha256_text(draft.content),
+            source_uri_hash=sha256_text(canonical_json(draft.source_uri)),
+            metadata_hash=sha256_text(metadata_json),
+        )
+
+    def _append_events(
+        self,
+        drafts: Iterable[EventDraft],
+        *,
+        source_uri_aliases: Iterable[Iterable[str]] | None = None,
+    ) -> tuple[Event, ...]:
+        default_observed_at = utc_now()
+        timestamp_cache: dict[tuple[str, bool], str] = {}
+        prepared = tuple(
+            self._prepare_event(
+                draft,
+                default_observed_at=default_observed_at,
+                timestamp_cache=timestamp_cache,
+            )
+            for draft in drafts
+        )
+        if not prepared:
+            if source_uri_aliases is not None and tuple(source_uri_aliases):
+                raise ValueError("source URI aliases must match the batch length")
+            return ()
+
+        alias_hashes: tuple[frozenset[str], ...] | None = None
+        if source_uri_aliases is not None:
+            aliases = tuple(tuple(values) for values in source_uri_aliases)
+            if len(aliases) != len(prepared):
+                raise ValueError("source URI aliases must match the batch length")
+            hashed: list[frozenset[str]] = []
+            for item, values in zip(prepared, aliases, strict=True):
+                if item.source_uri is None:
+                    raise ValueError("deduplicated events require a source URI")
+                candidates = {item.source_uri_hash}
+                for value in values:
+                    if not isinstance(value, str) or not value.strip():
+                        raise ValueError("source URI aliases must be non-empty text")
+                    candidates.add(sha256_text(canonical_json(value)))
+                hashed.append(frozenset(candidates))
+            alias_hashes = tuple(hashed)
+
+        with self._write() as connection:
+            state, previous_max_seq = self._validated_ledger_state(connection)
+
+            if alias_hashes is not None:
+                prepared, alias_hashes = self._filter_replayed_sources(
+                    connection, prepared, alias_hashes
+                )
+                if not prepared:
+                    return ()
+
+            recorded_at = utc_now()
+            prev_hash = state["head_hash"]
+            id_base = uuid.uuid4().int
+            event_rows: list[tuple[Any, ...]] = []
+            content_rows: list[tuple[Any, ...]] = []
+            search_rows: list[tuple[str, str, str, str]] = []
+
+            for index, item in enumerate(prepared):
+                event_id = f"evt_{(id_base + index) % (1 << 128):032x}"
+                payload = _event_payload(
+                    event_id=event_id,
+                    project=item.project,
+                    kind=item.kind,
+                    content_hash=item.content_hash,
+                    source_uri_hash=item.source_uri_hash,
+                    metadata_hash=item.metadata_hash,
+                    observed_at=item.observed_at,
+                    recorded_at=recorded_at,
+                    valid_from=item.valid_from,
+                    valid_to=item.valid_to,
+                    importance=item.importance,
+                )
+                record_hash = sha256_text(
+                    "iris-event-v2\x00" + prev_hash + "\x00" + payload
+                )
+                event_rows.append(
+                    (
+                        event_id,
+                        item.project,
+                        item.kind,
+                        item.content_hash,
+                        item.source_uri_hash,
+                        item.metadata_hash,
+                        item.observed_at,
+                        recorded_at,
+                        item.valid_from,
+                        item.valid_to,
+                        item.importance,
+                        prev_hash,
+                        record_hash,
+                    )
+                )
+                content_rows.append(
+                    (event_id, item.content, item.source_uri, item.metadata_json)
+                )
+                search_rows.append(("event", event_id, item.project, item.content))
+                prev_hash = record_hash
+
+            connection.executemany(
+                """
+                INSERT INTO events(
+                    id, project, kind, content_hash, source_uri_hash, metadata_hash,
+                    observed_at, recorded_at, valid_from, valid_to, importance,
+                    hash_version, prev_hash, record_hash
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, ?, ?)
+                """,
+                event_rows,
+            )
+            connection.executemany(
+                """
+                INSERT INTO event_contents(event_id, content, source_uri, metadata_json)
+                VALUES (?, ?, ?, ?)
+                """,
+                content_rows,
+            )
+            connection.executemany(
+                "INSERT INTO search_fts(doc_type, doc_id, project, text) VALUES (?, ?, ?, ?)",
+                search_rows,
+            )
+            checkpoint = connection.execute(
+                """
+                UPDATE ledger_state
+                SET event_count = ?, head_hash = ?
+                WHERE id = 1 AND event_count = ? AND head_hash = ?
+                """,
+                (
+                    state["event_count"] + len(prepared),
+                    prev_hash,
+                    state["event_count"],
+                    state["head_hash"],
+                ),
+            )
+            if checkpoint.rowcount != 1:
+                raise RuntimeError("ledger checkpoint changed during batch append")
+            rows = connection.execute(
+                """
+                SELECT e.*, c.content, c.source_uri, c.metadata_json, 0 AS redacted
+                FROM events e JOIN event_contents c ON c.event_id = e.id
+                WHERE e.seq > ? ORDER BY e.seq
+                """,
+                (previous_max_seq,),
+            ).fetchall()
+            if len(rows) != len(prepared):
+                raise RuntimeError("batch append returned an unexpected event range")
+        return tuple(self._row_to_event(row) for row in rows)
+
+    @staticmethod
+    def _filter_replayed_sources(
+        connection: sqlite3.Connection,
+        prepared: tuple[_PreparedEvent, ...],
+        alias_hashes: tuple[frozenset[str], ...],
+    ) -> tuple[tuple[_PreparedEvent, ...], tuple[frozenset[str], ...]]:
+        """Drop identical source replays and reject conflicting ones under the writer lock."""
+
+        hashes_by_project: dict[str, set[str]] = {}
+        for item, hashes in zip(prepared, alias_hashes, strict=True):
+            hashes_by_project.setdefault(item.project, set()).update(hashes)
+
+        existing: dict[tuple[str, str], list[sqlite3.Row]] = {}
+        for project, hashes in hashes_by_project.items():
+            ordered_hashes = sorted(hashes)
+            for start in range(0, len(ordered_hashes), 900):
+                chunk = ordered_hashes[start : start + 900]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = connection.execute(
+                    f"""
+                    SELECT id, project, kind, content_hash, source_uri_hash,
+                           observed_at, valid_from, valid_to, importance
+                    FROM events
+                    WHERE project = ? AND source_uri_hash IN ({placeholders})
+                    """,  # noqa: S608 - placeholders are generated, values stay bound
+                    (project, *chunk),
+                )
+                for row in rows:
+                    existing.setdefault(
+                        (row["project"], row["source_uri_hash"]), []
+                    ).append(row)
+
+        # Redaction audits can retain non-sensitive replay aliases. This makes
+        # a legacy source identity behave as a tombstone after its payload is erased.
+        projects = sorted(hashes_by_project)
+        project_placeholders = ",".join("?" for _ in projects)
+        tombstones = connection.execute(
+            f"""
+            SELECT target.id, target.project, target.kind, target.content_hash,
+                   target.source_uri_hash, target.observed_at, target.valid_from,
+                   target.valid_to, target.importance, audit.metadata_json
+            FROM redactions r
+            JOIN events target ON target.id = r.target_event_id
+            JOIN event_contents audit ON audit.event_id = r.audit_event_id
+            WHERE target.project IN ({project_placeholders})
+            """,  # noqa: S608 - placeholders are generated, values stay bound
+            projects,
+        )
+        for row in tombstones:
+            try:
+                metadata = json.loads(row["metadata_json"])
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise ValueError("redaction replay tombstone metadata is invalid") from exc
+            replay_hashes = metadata.get("replay_source_uri_hashes", [])
+            if not isinstance(replay_hashes, list) or not all(
+                isinstance(value, str) for value in replay_hashes
+            ):
+                raise ValueError("redaction replay tombstone hashes are invalid")
+            for source_hash in replay_hashes:
+                if source_hash in hashes_by_project[row["project"]]:
+                    existing.setdefault((row["project"], source_hash), []).append(row)
+
+        def same_immutable_source(item: _PreparedEvent, other: Any) -> bool:
+            return (
+                item.kind == other["kind"]
+                and item.content_hash == other["content_hash"]
+                and item.observed_at == other["observed_at"]
+                and item.valid_from == other["valid_from"]
+                and item.valid_to == other["valid_to"]
+                and item.importance == other["importance"]
+            )
+
+        accepted: list[_PreparedEvent] = []
+        accepted_hashes: list[frozenset[str]] = []
+        batch_sources: dict[tuple[str, str], _PreparedEvent] = {}
+        for item, hashes in zip(prepared, alias_hashes, strict=True):
+            matches = {
+                row["id"]: row
+                for source_hash in hashes
+                for row in existing.get((item.project, source_hash), ())
+            }
+            if matches:
+                if not all(same_immutable_source(item, row) for row in matches.values()):
+                    raise ValueError(
+                        "source replay conflicts with immutable event content or timing"
+                    )
+                continue
+
+            prior = next(
+                (
+                    batch_sources[(item.project, source_hash)]
+                    for source_hash in hashes
+                    if (item.project, source_hash) in batch_sources
+                ),
+                None,
+            )
+            if prior is not None:
+                if not same_immutable_source(
+                    item,
+                    {
+                        "kind": prior.kind,
+                        "content_hash": prior.content_hash,
+                        "observed_at": prior.observed_at,
+                        "valid_from": prior.valid_from,
+                        "valid_to": prior.valid_to,
+                        "importance": prior.importance,
+                    },
+                ):
+                    raise ValueError("batch contains conflicting source replays")
+                continue
+
+            accepted.append(item)
+            accepted_hashes.append(hashes)
+            for source_hash in hashes:
+                batch_sources[(item.project, source_hash)] = item
+
+        return tuple(accepted), tuple(accepted_hashes)
+
+    def append_events(self, drafts: Iterable[EventDraft]) -> tuple[Event, ...]:
+        """Append a complete batch in order with one durable, atomic commit.
+
+        All inputs are validated before the writer lock is acquired. Success
+        acknowledges the whole batch; any validation, ledger, index, or commit
+        failure leaves none of its events visible.
+        """
+
+        return self._append_events(drafts)
+
+    def _append_events_deduplicated(
+        self,
+        drafts: Iterable[EventDraft],
+        *,
+        source_uri_aliases: Iterable[Iterable[str]],
+    ) -> tuple[Event, ...]:
+        """Append import drafts once per immutable source identity."""
+
+        return self._append_events(drafts, source_uri_aliases=source_uri_aliases)
+
     def append_event(
         self,
         content: str,
@@ -353,39 +768,21 @@ class MemoryStore:
         importance: float = 0.5,
         metadata: dict[str, Any] | None = None,
     ) -> Event:
-        if not isinstance(content, str):
-            raise ValueError("event content must be text")
-        project = project.strip()
-        kind = kind.strip()
-        if not content.strip():
-            raise ValueError("event content cannot be empty")
-        if not project or not kind:
-            raise ValueError("project and kind cannot be empty")
-        if not 0.0 <= importance <= 1.0:
-            raise ValueError("importance must be between 0 and 1")
-
-        observed_at = normalize_timestamp(observed_at or utc_now())
-        valid_from = normalize_timestamp(valid_from) if valid_from else None
-        valid_to = normalize_timestamp(valid_to) if valid_to else None
-        effective_start = valid_from or observed_at
-        if valid_to is not None and valid_to <= effective_start:
-            raise ValueError("valid_to must be later than valid_from/observed_at")
-        metadata_json = canonical_json(metadata or {})
-
-        with self._write() as connection:
-            row = self._append_event_in_connection(
-                connection,
-                content=content,
-                project=project,
-                kind=kind,
-                source_uri=source_uri,
-                observed_at=observed_at,
-                valid_from=valid_from,
-                valid_to=valid_to,
-                importance=importance,
-                metadata_json=metadata_json,
+        return self.append_events(
+            (
+                EventDraft(
+                    content=content,
+                    project=project,
+                    kind=kind,
+                    source_uri=source_uri,
+                    observed_at=observed_at,
+                    valid_from=valid_from,
+                    valid_to=valid_to,
+                    importance=importance,
+                    metadata=metadata,
+                ),
             )
-        return self._row_to_event(row)
+        )[0]
 
     def get_event(self, event_id: str) -> Event | None:
         with self._connect() as connection:
@@ -610,7 +1007,7 @@ class MemoryStore:
         with self._write() as connection:
             target = connection.execute(
                 """
-                SELECT e.*, c.content
+                SELECT e.*, c.content, c.source_uri, c.metadata_json
                 FROM events e LEFT JOIN event_contents c ON c.event_id = e.id
                 WHERE e.id = ?
                 """,
@@ -624,15 +1021,60 @@ class MemoryStore:
                 raise ValueError(f"event was already redacted: {event_id}")
 
             redacted_at = utc_now()
-            audit_metadata = canonical_json(
-                {
-                    "target_event_id": event_id,
-                    "target_content_hash": target["content_hash"],
-                    "target_source_uri_hash": target["source_uri_hash"],
-                    "target_metadata_hash": target["metadata_hash"],
-                    "reason": reason,
-                }
+            target_metadata = json.loads(target["metadata_json"])
+            replay_source_uri_hashes: set[str] = set()
+
+            # Migrate the retired OptMem URI scheme while its private metadata
+            # is still present. Only the stable SHA-256 identity survives.
+            original_id = (
+                target_metadata.get("original_id")
+                if isinstance(target_metadata, dict)
+                else None
             )
+            source_log = (
+                target_metadata.get("source_log")
+                if isinstance(target_metadata, dict)
+                else None
+            )
+            if (
+                isinstance(target_metadata, dict)
+                and target_metadata.get("import") == "optmem"
+                and isinstance(source_log, str)
+                and isinstance(original_id, int)
+                and not isinstance(original_id, bool)
+            ):
+                source_identity = hashlib.sha256(
+                    f"optmem-path-v1\0{source_log}".encode()
+                ).hexdigest()
+                stable_uri = f"optmem://{source_identity}/{original_id}"
+                replay_source_uri_hashes.add(sha256_text(canonical_json(stable_uri)))
+
+            audit_values: dict[str, Any] = {
+                "target_event_id": event_id,
+                "target_content_hash": target["content_hash"],
+                "target_source_uri_hash": target["source_uri_hash"],
+                "target_metadata_hash": target["metadata_hash"],
+                "reason": reason,
+            }
+            if replay_source_uri_hashes:
+                audit_values["replay_source_uri_hashes"] = sorted(
+                    replay_source_uri_hashes
+                )
+                record_digest = target_metadata.get("record_digest")
+                if (
+                    isinstance(record_digest, str)
+                    and len(record_digest) == 64
+                    and all(character in "0123456789abcdef" for character in record_digest)
+                ):
+                    audit_values["replay_tombstone_version"] = 2
+                    audit_values["optmem_source_identity_hash"] = source_identity
+                    audit_values["optmem_record_ordinal"] = original_id
+                    audit_values["optmem_record_digest"] = record_digest
+                else:
+                    # V1 prevents payload resurrection, but cannot prove that a
+                    # later physical record still has the same bytes.
+                    audit_values["replay_tombstone_version"] = 1
+            audit_metadata = canonical_json(audit_values)
             audit = self._append_event_in_connection(
                 connection,
                 content=f"Payload redacted for event {event_id}",
