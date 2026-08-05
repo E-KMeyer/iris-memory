@@ -2,8 +2,8 @@
 """Serve the live Iris Memory baseline dashboard on localhost.
 
 The server intentionally uses only the Python standard library. It executes the
-same frozen synthetic probes as ``compare_baselines.py`` and streams phase,
-system and terminal events to the browser with Server-Sent Events.
+same frozen synthetic probes as ``compare_baselines.py`` and streams phase and
+measurement events to the browser with Server-Sent Events.
 """
 
 from __future__ import annotations
@@ -14,6 +14,9 @@ import json
 import os
 import queue
 import shutil
+import signal
+import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -32,6 +35,9 @@ from urllib.parse import urlsplit
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ASSET_ROOT = Path(__file__).resolve().parent / "dashboard"
+RUNTIME_ROOT = PROJECT_ROOT / "benchmark-results"
+DEFAULT_PID_PATH = RUNTIME_ROOT / "dashboard.pid"
+DEFAULT_LOG_PATH = RUNTIME_ROOT / "dashboard.log"
 MAX_REQUEST_BYTES = 16_384
 
 SYSTEM_LABELS = {
@@ -484,6 +490,7 @@ class DashboardRuntime:
     def __init__(self, *, optmem_repo: Path, graphify_bin: Path) -> None:
         self.optmem_repo = optmem_repo
         self.graphify_bin = graphify_bin
+        self.server_started_at = _utc_now()
         self._lock = threading.Lock()
         self._subscribers: set[queue.Queue[dict[str, Any]]] = set()
         self._state: dict[str, Any] = {
@@ -666,7 +673,15 @@ def _handler(runtime: DashboardRuntime) -> type[BaseHTTPRequestHandler]:
             elif path == "/api/events":
                 self._events()
             elif path == "/api/health":
-                self._json(HTTPStatus.OK, {"status": "ok"})
+                self._json(
+                    HTTPStatus.OK,
+                    {
+                        "status": "ok",
+                        "server_pid": os.getpid(),
+                        "server_started_at": runtime.server_started_at,
+                        "run_status": runtime.snapshot()["status"],
+                    },
+                )
             else:
                 self.send_error(HTTPStatus.NOT_FOUND)
 
@@ -749,6 +764,106 @@ def _default_optmem_repo() -> Path | None:
     return next((path for path in candidates if path and (path / "memo").is_file()), None)
 
 
+def _read_running_pid(pid_path: Path) -> int | None:
+    try:
+        pid = int(pid_path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    try:
+        os.kill(pid, 0)
+    except (OSError, ProcessLookupError):
+        return None
+    proc_cmdline = Path(f"/proc/{pid}/cmdline")
+    if proc_cmdline.exists():
+        try:
+            command = proc_cmdline.read_bytes().replace(b"\0", b" ")
+        except OSError:
+            return None
+        if b"dashboard_server.py" not in command:
+            return None
+    return pid
+
+
+def _health_available(host: str, port: int) -> bool:
+    connect_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
+    try:
+        with socket.create_connection((connect_host, port), timeout=0.25) as connection:
+            connection.sendall(
+                b"GET /api/health HTTP/1.0\r\nHost: localhost\r\n\r\n"
+            )
+            return b" 200 " in connection.recv(64)
+    except OSError:
+        return False
+
+
+def _launch_daemon(args: argparse.Namespace) -> int:
+    running = _read_running_pid(args.pid_file)
+    url = f"http://{args.host}:{args.port}"
+    if running is not None and _health_available(args.host, args.port):
+        print(f"Dashboard já está ativo (PID {running}): {url}")
+        if args.open:
+            webbrowser.open(url)
+        return 0
+
+    args.pid_file.parent.mkdir(parents=True, exist_ok=True)
+    args.log_file.parent.mkdir(parents=True, exist_ok=True)
+    command = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--host",
+        args.host,
+        "--port",
+        str(args.port),
+        "--optmem-repo",
+        str(args.optmem_repo.resolve()),
+        "--graphify-bin",
+        str(args.graphify_bin.resolve()),
+        "--pid-file",
+        str(args.pid_file.resolve()),
+    ]
+    with args.log_file.open("ab") as log:
+        process = subprocess.Popen(  # noqa: S603
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            close_fds=True,
+        )
+    args.pid_file.write_text(f"{process.pid}\n", encoding="utf-8")
+    for _ in range(50):
+        if process.poll() is not None:
+            break
+        if _health_available(args.host, args.port):
+            print(f"Dashboard ativo em segundo plano (PID {process.pid}): {url}")
+            print(f"Log: {args.log_file}")
+            if args.open:
+                webbrowser.open(url)
+            return 0
+        time.sleep(0.1)
+    args.pid_file.unlink(missing_ok=True)
+    print(f"Falha ao iniciar o dashboard. Consulte {args.log_file}", file=sys.stderr)
+    return 1
+
+
+def _stop_daemon(pid_path: Path) -> int:
+    pid = _read_running_pid(pid_path)
+    if pid is None:
+        pid_path.unlink(missing_ok=True)
+        print("Dashboard já está parado.")
+        return 0
+    os.kill(pid, signal.SIGTERM)
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            break
+        time.sleep(0.1)
+    pid_path.unlink(missing_ok=True)
+    print(f"Dashboard encerrado (PID {pid}).")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1")
@@ -756,14 +871,31 @@ def main() -> int:
     parser.add_argument("--optmem-repo", type=Path, default=_default_optmem_repo())
     parser.add_argument("--graphify-bin", type=Path, default=_default_graphify_bin())
     parser.add_argument("--open", action="store_true", help="open the dashboard in a browser")
+    control = parser.add_mutually_exclusive_group()
+    control.add_argument("--daemon", action="store_true", help="run in the background")
+    control.add_argument("--stop", action="store_true", help="stop the background server")
+    control.add_argument("--status", action="store_true", help="show background server status")
+    parser.add_argument("--pid-file", type=Path, default=DEFAULT_PID_PATH)
+    parser.add_argument("--log-file", type=Path, default=DEFAULT_LOG_PATH)
     args = parser.parse_args()
 
+    if args.stop:
+        return _stop_daemon(args.pid_file)
+    if args.status:
+        pid = _read_running_pid(args.pid_file)
+        if pid is not None and _health_available(args.host, args.port):
+            print(f"Dashboard ativo (PID {pid}): http://{args.host}:{args.port}")
+            return 0
+        print("Dashboard parado.")
+        return 1
     if args.optmem_repo is None or not (args.optmem_repo / "memo").is_file():
         parser.error("OptMem not found; pass --optmem-repo or set IRIS_OPTMEM_REPO")
     if args.graphify_bin is None or not args.graphify_bin.is_file():
         parser.error("Graphify executable not found; pass --graphify-bin")
     if not 0 <= args.port <= 65_535:
         parser.error("--port must be between 0 and 65535")
+    if args.daemon:
+        return _launch_daemon(args)
 
     runtime = DashboardRuntime(
         optmem_repo=args.optmem_repo.resolve(),
@@ -773,6 +905,8 @@ def main() -> int:
     actual_port = server.server_address[1]
     url = f"http://{args.host}:{actual_port}"
     print(f"Iris benchmark dashboard: {url}", flush=True)
+    args.pid_file.parent.mkdir(parents=True, exist_ok=True)
+    args.pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
     if args.open:
         threading.Timer(0.4, webbrowser.open, args=(url,)).start()
     try:
@@ -781,6 +915,8 @@ def main() -> int:
         print("\nDashboard encerrado.")
     finally:
         server.server_close()
+        if _read_running_pid(args.pid_file) == os.getpid():
+            args.pid_file.unlink(missing_ok=True)
     return 0
 
 

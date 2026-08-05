@@ -6,11 +6,21 @@ hybrid runtime and it does not count an unsupported capability as a fast result.
 
 ## Start it
 
-From the repository root:
+For normal local use, start it detached from the terminal:
 
 ```bash
-uv run python benchmarks/dashboard_server.py --open
+uv run python benchmarks/dashboard_server.py --daemon --open
 ```
+
+The server stays alive after a benchmark finishes. Its lifecycle is explicit:
+
+```bash
+uv run python benchmarks/dashboard_server.py --status
+uv run python benchmarks/dashboard_server.py --stop
+```
+
+Run without `--daemon` only when foreground logs and `Ctrl+C` shutdown are
+preferred.
 
 The server binds to `127.0.0.1:8765` by default. If the frozen baseline tools
 are not in their detected locations, pass them explicitly:
@@ -19,16 +29,17 @@ are not in their detected locations, pass them explicitly:
 uv run python benchmarks/dashboard_server.py \
   --optmem-repo ~/.graphify/repos/VictorTaelin/OptMem \
   --graphify-bin .venv/bin/graphify \
-  --open
+  --daemon --open
 ```
 
-Select the maximum event count, maximum graph-node count, number of timed
-repetitions and three to eight curve points, then choose **Executar
-comparação**. The server derives logarithmically spaced real workloads ending
-at the selected maxima. It does not invent intermediate values. The browser
+The internal page intentionally exposes only the three system descriptions,
+seven charts and a **Start** button. Start runs the frozen default of 1,000
+events, 1,000 graph nodes, seven timed repetitions and five logarithmically
+spaced real workloads. It does not invent intermediate values. The browser
 receives every completed point, phase and log over a local Server-Sent Events
-stream, so the SVG lines grow while the benchmark is running. The engineering
-decision remains blocked until the complete gate matrix exists.
+stream over HTTP/1.1, so the SVG lines grow while the benchmark is running. At
+each point, ingestion uses at least three fresh stores in alternating system
+order and reports medians rather than a favorable observation.
 
 ## What is judged
 
@@ -80,18 +91,14 @@ Endpoints:
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /api/health` | local liveness check |
+| `GET /api/health` | liveness, stable server PID, start time and run state |
 | `GET /api/state` | current run snapshot for reload recovery |
-| `GET /api/events` | SSE phase, measurement and terminal events |
+| `GET /api/events` | SSE phase and measurement events |
 | `POST /api/run` | start one bounded benchmark run |
-
-The terminal at the bottom is a rendering of benchmark events, not an
-interactive shell.
 
 ## Interpretation limits
 
 The frozen synthetic workload is useful for regression and architecture
 qualification. It does not yet prove answer quality on public long-memory
 datasets. CPU time, peak memory, energy and model/API cost also remain outside
-the current measurement. These omissions are shown in the page beside the raw
-JSON so a visually attractive chart cannot overstate the evidence.
+the current measurement.
