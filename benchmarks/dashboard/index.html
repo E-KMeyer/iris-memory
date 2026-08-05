@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Laboratório local para comparar Iris Memory, OptMem e Graphify como sistemas independentes.">
+    <title>IRIS Memory Lab</title>
+    <link rel="stylesheet" href="/styles.css">
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#conteudo">Ir para os resultados</a>
+
+    <header class="topbar">
+      <div class="brand" aria-label="IRIS Memory Lab">
+        <span class="brand-mark" aria-hidden="true">I</span>
+        <span>
+          <strong>IRIS</strong>
+          <small>MEMORY LAB / INDEPENDENT SYSTEMS</small>
+        </span>
+      </div>
+      <div class="runtime-status">
+        <span id="connection-dot" class="status-dot" data-state="connecting" aria-hidden="true"></span>
+        <span id="connection-label">Conectando</span>
+        <span class="divider" aria-hidden="true"></span>
+        <time id="run-clock" datetime="PT0S">00:00.0</time>
+      </div>
+    </header>
+
+    <main id="conteudo">
+      <section class="hero" aria-labelledby="page-title">
+        <div>
+          <p class="eyebrow">BANCO DE PROVAS LOCAL · DADOS SINTÉTICOS REPRODUZÍVEIS</p>
+          <h1 id="page-title">Qual memória merece ser o cérebro da IRIS?</h1>
+          <p class="lede">
+            Os três candidatos são executados separadamente. Primeiro medimos se cada um
+            resolve o trabalho completo; depois comparamos tokens, latência, ingestão e disco.
+          </p>
+        </div>
+        <form id="run-form" class="run-panel" aria-label="Configurar benchmark">
+          <label>
+            Eventos
+            <input id="events" name="events" type="number" min="10" max="100000" step="10" value="1000" inputmode="numeric">
+          </label>
+          <label>
+            Nós do grafo
+            <input id="graph-nodes" name="graph_nodes" type="number" min="3" max="100000" step="1" value="1000" inputmode="numeric">
+          </label>
+          <label>
+            Repetições
+            <input id="repeats" name="repeats" type="number" min="1" max="30" value="7" inputmode="numeric">
+          </label>
+          <label>
+            Pontos da curva
+            <input id="samples" name="samples" type="number" min="3" max="8" value="5" inputmode="numeric">
+          </label>
+          <button id="run-button" type="submit">
+            <span class="button-idle">Executar comparação</span>
+            <span class="button-running">Benchmark em curso…</span>
+          </button>
+          <p id="form-message" class="form-message" role="status"></p>
+        </form>
+      </section>
+
+      <section class="decision-grid" aria-labelledby="decision-title">
+        <article id="decision-card" class="decision-card" data-status="idle">
+          <div>
+            <p class="section-kicker">DECISÃO DE ENGENHARIA</p>
+            <h2 id="decision-title">Execute o teste para qualificar os candidatos</h2>
+            <p id="decision-detail">Nenhuma conclusão será inferida antes das provas obrigatórias.</p>
+          </div>
+          <div class="decision-meta">
+            <span>Modo</span>
+            <strong>100% independente</strong>
+          </div>
+        </article>
+
+        <div class="phase-rail" aria-label="Progresso por sistema">
+          <article class="phase-card" data-system="iris_memory" data-state="waiting">
+            <span class="phase-index">01</span>
+            <div><strong>Iris Memory</strong><small>Aguardando execução</small></div>
+            <span class="phase-light" aria-hidden="true"></span>
+          </article>
+          <article class="phase-card" data-system="optmem" data-state="waiting">
+            <span class="phase-index">02</span>
+            <div><strong>OptMem</strong><small>Aguardando execução</small></div>
+            <span class="phase-light" aria-hidden="true"></span>
+          </article>
+          <article class="phase-card" data-system="graphify" data-state="waiting">
+            <span class="phase-index">03</span>
+            <div><strong>Graphify</strong><small>Aguardando execução</small></div>
+            <span class="phase-light" aria-hidden="true"></span>
+          </article>
+        </div>
+      </section>
+
+      <section class="readiness-section" aria-labelledby="readiness-title">
+        <div class="section-heading">
+          <div>
+            <p class="section-kicker">EFICÁCIA ANTES DE VELOCIDADE</p>
+            <h2 id="readiness-title">Matriz de prontidão independente</h2>
+          </div>
+          <p>Um sistema só se qualifica ao passar pelos oito gates. Ausência de capacidade não vale como latência zero.</p>
+        </div>
+        <div id="readiness-table" class="table-shell" tabindex="0" aria-label="Tabela de prontidão independente">
+          <div class="empty-state">Os gates aparecerão ao final da primeira execução.</div>
+        </div>
+      </section>
+
+      <section class="metrics-section" aria-labelledby="metrics-title">
+        <div class="section-heading">
+          <div>
+            <p class="section-kicker">CUSTO POR RESULTADO CORRETO</p>
+            <h2 id="metrics-title">Telemetria comparativa</h2>
+          </div>
+          <p>Cada linha cresce com a carga medida no eixo X. Em tokens, latência e disco, menor é melhor; em ingestão, maior é melhor.</p>
+        </div>
+
+        <div class="chart-grid">
+          <article class="metric-card metric-card-wide">
+            <div class="metric-heading">
+              <div><span class="metric-number">A</span><h3>Consumo de contexto</h3></div>
+              <span class="metric-direction">MENOR É MELHOR</span>
+            </div>
+            <div class="split-charts">
+              <div>
+                <h4>Recuperação exata</h4>
+                <div id="chart-exact-tokens" class="line-chart" aria-label="Curva de tokens estimados na recuperação exata"></div>
+              </div>
+              <div>
+                <h4>Consulta estrutural em 2 saltos</h4>
+                <div id="chart-graph-tokens" class="line-chart" aria-label="Curva de tokens estimados na consulta estrutural"></div>
+              </div>
+            </div>
+            <p id="token-analysis" class="metric-note">Aguardando amostras reais.</p>
+          </article>
+
+          <article class="metric-card">
+            <div class="metric-heading">
+              <div><span class="metric-number">B</span><h3>Latência mediana</h3></div>
+              <span class="metric-direction">MENOR É MELHOR</span>
+            </div>
+            <h4>Recuperação exata</h4>
+            <div id="chart-exact-latency" class="line-chart" aria-label="Curva da latência mediana da recuperação exata"></div>
+            <h4>Consulta estrutural</h4>
+            <div id="chart-graph-latency" class="line-chart" aria-label="Curva da latência mediana da consulta estrutural"></div>
+          </article>
+
+          <article class="metric-card">
+            <div class="metric-heading">
+              <div><span class="metric-number">C</span><h3>Ingestão durável</h3></div>
+              <span class="metric-direction positive">MAIOR É MELHOR</span>
+            </div>
+            <div id="chart-ingest" class="line-chart spacious" aria-label="Curva de itens ingeridos por segundo"></div>
+            <p class="metric-note">Compara o lote durável oficial de cada sistema; candidatos sem ingestão de eventos aparecem como não suportados.</p>
+          </article>
+
+          <article class="metric-card">
+            <div class="metric-heading">
+              <div><span class="metric-number">D</span><h3>Armazenamento</h3></div>
+              <span class="metric-direction">MENOR É MELHOR</span>
+            </div>
+            <h4>Ledger por evento</h4>
+            <div id="chart-storage-item" class="line-chart" aria-label="Curva de bytes por evento"></div>
+            <h4>Artefato total</h4>
+            <div id="chart-storage-total" class="line-chart" aria-label="Curva do tamanho total dos artefatos"></div>
+            <p class="metric-note">Os artefatos têm responsabilidades diferentes; o número serve para orçamento, não para declarar equivalência.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="evidence-section" aria-labelledby="evidence-title">
+        <div class="section-heading compact">
+          <div>
+            <p class="section-kicker">RASTREABILIDADE</p>
+            <h2 id="evidence-title">Método e limites</h2>
+          </div>
+        </div>
+        <div class="evidence-grid">
+          <article>
+            <h3>O que este painel prova</h3>
+            <p>Execução local do mesmo fixture sintético, novas instâncias de CLI nas consultas cronometradas e capacidades ausentes marcadas como não suportadas.</p>
+          </article>
+          <article>
+            <h3>O que ele ainda não prova</h3>
+            <ul id="limits-list">
+              <li>Qualidade geral em datasets públicos de memória.</li>
+              <li>Custo de CPU, pico de RAM, energia ou chamadas de modelo.</li>
+            </ul>
+          </article>
+          <details>
+            <summary>Ver resultado JSON completo</summary>
+            <pre id="raw-result">Nenhum resultado disponível.</pre>
+          </details>
+        </div>
+      </section>
+    </main>
+
+    <section class="terminal-section" aria-labelledby="terminal-title">
+      <header>
+        <div>
+          <span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <h2 id="terminal-title">iris-benchmark — live output</h2>
+        </div>
+        <div class="terminal-actions">
+          <label><input id="autoscroll" type="checkbox" checked> acompanhar</label>
+          <button id="clear-log" type="button">limpar</button>
+        </div>
+      </header>
+      <pre id="terminal-log" role="log" aria-live="polite" aria-relevant="additions"><span class="log-muted">[sistema] Painel pronto. Configure a carga e execute o benchmark.</span></pre>
+    </section>
+
+    <footer>
+      <span>IRIS MEMORY LAB</span>
+      <span>Execução local · sem CDN · sem telemetria externa</span>
+    </footer>
+  </body>
+</html>
