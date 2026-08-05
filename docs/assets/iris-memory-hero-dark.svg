@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="480" viewBox="0 0 1200 480" role="img" aria-labelledby="title desc">
+  <title id="title">Iris Memory evidence ledger and derived projections</title>
+  <desc id="desc">A local event enters an append-only chain and redactable payload row. Graphify JSON enters a separate graph projection alongside derived FTS, facts and summaries.</desc>
+  <defs>
+    <linearGradient id="panel" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#101525"/>
+      <stop offset="1" stop-color="#090c17"/>
+    </linearGradient>
+    <linearGradient id="iris" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#6556ff"/>
+      <stop offset="1" stop-color="#9187ff"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#68728a"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="1198" height="478" rx="24" fill="#070914" stroke="#252c3e" stroke-width="2"/>
+  <circle cx="1088" cy="85" r="176" fill="#6556ff" opacity="0.07"/>
+  <circle cx="1070" cy="440" r="210" fill="#14d9ef" opacity="0.035"/>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <text x="64" y="64" fill="#9187ff" font-size="14" font-weight="700" letter-spacing="3">IRIS MEMORY / LOCAL EVIDENCE CORE</text>
+    <text x="64" y="113" fill="#f2f4fb" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="36" font-weight="750">Evidence stays. Projections evolve.</text>
+    <text x="64" y="145" fill="#a3acc0" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="17">One append-only ledger · redactable private payloads · disposable indexes</text>
+
+    <text x="64" y="205" fill="#7f899f" font-size="12" font-weight="700" letter-spacing="2">01 / INGEST</text>
+    <rect x="64" y="224" width="148" height="64" rx="10" fill="#101525" stroke="#394158"/>
+    <circle cx="88" cy="256" r="8" fill="#14d9ef"/>
+    <text x="108" y="252" fill="#f2f4fb" font-size="14" font-weight="700">AGENT EVENT</text>
+    <text x="108" y="272" fill="#7f899f" font-size="11">local input</text>
+
+    <path d="M 214 256 H 276" fill="none" stroke="#68728a" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <text x="284" y="205" fill="#7f899f" font-size="12" font-weight="700" letter-spacing="2">02 / CANONICAL</text>
+    <rect x="284" y="224" width="318" height="64" rx="10" fill="url(#panel)" stroke="#6556ff" stroke-width="2"/>
+    <rect x="284" y="224" width="7" height="64" rx="4" fill="url(#iris)"/>
+    <text x="310" y="250" fill="#f2f4fb" font-size="14" font-weight="700">IMMUTABLE ENVELOPE CHAIN</text>
+    <text x="310" y="272" fill="#9187ff" font-size="11">SHA-256 · ordered · verifiable</text>
+
+    <path d="M 442 290 V 326" fill="none" stroke="#68728a" stroke-width="2" marker-end="url(#arrow)"/>
+    <rect x="284" y="334" width="318" height="64" rx="10" fill="#0b0f1c" stroke="#394158"/>
+    <text x="310" y="360" fill="#f2f4fb" font-size="14" font-weight="700">PRIVATE PAYLOAD ROW</text>
+    <text x="310" y="382" fill="#a3acc0" font-size="11">text · metadata · source URI · redactable</text>
+
+    <text x="674" y="205" fill="#7f899f" font-size="12" font-weight="700" letter-spacing="2">03 / DERIVED</text>
+    <rect x="674" y="224" width="462" height="174" rx="14" fill="#0b0f1c" stroke="#252c3e"/>
+
+    <g font-size="13" font-weight="700">
+      <rect x="700" y="249" width="184" height="48" rx="8" fill="#101525" stroke="#5147ca"/>
+      <circle cx="722" cy="273" r="5" fill="#6556ff"/>
+      <text x="738" y="270" fill="#f2f4fb">FTS5 / BM25</text>
+      <text x="738" y="287" fill="#a3acc0" font-size="12" font-weight="400">FROM PAYLOAD</text>
+
+      <rect x="900" y="249" width="210" height="48" rx="8" fill="#101525" stroke="#5147ca"/>
+      <circle cx="922" cy="273" r="5" fill="#9187ff"/>
+      <text x="938" y="270" fill="#f2f4fb">TEMPORAL FACTS</text>
+      <text x="938" y="287" fill="#a3acc0" font-size="12" font-weight="400">EVENT-LINKED</text>
+
+      <rect x="700" y="313" width="184" height="48" rx="8" fill="#101525" stroke="#176777"/>
+      <circle cx="722" cy="337" r="5" fill="#14d9ef"/>
+      <text x="738" y="334" fill="#f2f4fb">GRAPH PROJECTION</text>
+      <text x="738" y="351" fill="#a3acc0" font-size="12" font-weight="400">FROM GRAPHIFY JSON</text>
+
+      <rect x="900" y="313" width="210" height="48" rx="8" fill="#101525" stroke="#176777"/>
+      <circle cx="922" cy="337" r="5" fill="#14d9ef"/>
+      <text x="938" y="334" fill="#f2f4fb">SUMMARY CACHE</text>
+      <text x="938" y="351" fill="#a3acc0" font-size="12" font-weight="400">FROM PAYLOAD</text>
+    </g>
+
+    <text x="660" y="326" text-anchor="end" fill="#14d9ef" font-size="11" font-weight="700">GRAPHIFY</text>
+    <text x="660" y="340" text-anchor="end" fill="#a3acc0" font-size="11">graph.json</text>
+    <path d="M 664 337 H 692" fill="none" stroke="#14d9ef" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#arrow)"/>
+
+    <text x="700" y="383" fill="#7f899f" font-size="11" letter-spacing="1.5">RETRIEVE → FUSE → CITE → FIT THE BUDGET</text>
+    <text x="64" y="443" fill="#7f899f" font-size="11">LOCAL BY DEFAULT</text>
+    <circle cx="200" cy="439" r="4" fill="#35d07f"/>
+    <text x="214" y="443" fill="#a3acc0" font-size="11">NO MODEL · NO NETWORK · NO CLOUD RUNTIME DEPENDENCY</text>
+  </g>
+</svg>
