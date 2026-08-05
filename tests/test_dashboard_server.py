@@ -592,6 +592,7 @@ def test_missing_structural_operand_keeps_reduction_target_unknown() -> None:
         "wrong_resource_qualification",
         "wrong_storage",
         "wrong_gate_binding",
+        "task_gate_conflict",
     ],
 )
 def test_series_measurement_evidence_fails_closed(tamper: str) -> None:
@@ -640,9 +641,14 @@ def test_series_measurement_evidence_fails_closed(tamper: str) -> None:
         point["resource_qualification"]["exact_event"]["iris_memory"] = False
     elif tamper == "wrong_storage":
         point["resource_views"]["event_storage_bytes_per_item"]["iris_memory"] = 1
-    else:
+    elif tamper == "wrong_gate_binding":
         point["independent_gates"]["iris_memory"]["temporal_truth"] = False
         point["gate_evidence"]["iris_memory"]["temporal_truth"]["passed"] = False
+    else:
+        exact["correct"] = False
+        point["resource_qualification"]["exact_event"]["iris_memory"] = False
+        point["token_efficiency"]["exact_event"]["iris_memory"] = None
+        point["resource_views"]["exact_latency_ms"]["iris_memory"] = None
 
     result = DASHBOARD._assemble_result(
         iris=iris,
