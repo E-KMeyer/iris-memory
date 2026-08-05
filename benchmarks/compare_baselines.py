@@ -46,6 +46,30 @@ def _timings(values: list[float]) -> dict[str, float]:
     }
 
 
+def _estimated_context_tokens(output: str) -> int:
+    """Use one tokenizer-neutral estimate consistently across all baselines."""
+
+    return max(1, math.ceil(len(output) / 4))
+
+
+def _gate_qualification(
+    functional: dict[str, dict[str, bool]],
+) -> dict[str, dict[str, Any]]:
+    required = tuple(next(iter(functional.values())))
+    if any(tuple(gates) != required for gates in functional.values()):
+        raise ValueError("all systems must be evaluated against the same functional gates")
+    return {
+        system: {
+            "passed": sum(gates.values()),
+            "required": len(required),
+            "coverage_percent": 100 * sum(gates.values()) / len(required),
+            "qualified": all(gates.values()),
+            "missing": [gate for gate, passed in gates.items() if not passed],
+        }
+        for system, gates in functional.items()
+    }
+
+
 def _directory_bytes(root: Path) -> int:
     return sum(path.stat().st_size for path in root.rglob("*") if path.is_file())
 
@@ -309,6 +333,7 @@ def _iris_results(
             "correct": any(EXACT_MARKER in hit["text"] for hit in exact_hits),
             "hit_count": len(exact_hits),
             "output_bytes": len(exact_output.encode()),
+            "estimated_context_tokens": _estimated_context_tokens(exact_output),
             **exact_timing,
         },
         "temporal_retrieval": {
@@ -330,12 +355,14 @@ def _iris_results(
             "supported": True,
             "correct": any("Gateway Anchor" in hit["text"] for hit in graph_hits),
             "output_bytes": len(graph_output.encode()),
+            "estimated_context_tokens": _estimated_context_tokens(graph_output),
             **graph_timing,
         },
         "bounded_context": {
             "supported": True,
             "budget_estimate": 512,
             "output_bytes": len(context_output.encode()),
+            "estimated_context_tokens": _estimated_context_tokens(context_output),
         },
         "audited_redaction": {
             "supported": True,
@@ -409,6 +436,7 @@ def _optmem_results(
         "exact_retrieval": {
             "correct": EXACT_MARKER in exact_output,
             "output_bytes": len(exact_output.encode()),
+            "estimated_context_tokens": _estimated_context_tokens(exact_output),
             **exact_timing,
         },
         "temporal_retrieval": {
@@ -476,6 +504,7 @@ def _graphify_results(
             "supported": True,
             "correct": "Gateway Anchor" in output,
             "output_bytes": len(output.encode()),
+            "estimated_context_tokens": _estimated_context_tokens(output),
             **timing,
         },
         "bounded_context": {
@@ -545,8 +574,25 @@ def run(
             "audited_redaction": False,
         },
     }
+    qualification = _gate_qualification(functional)
+    exact_latency = {
+        "iris_memory": iris["exact_retrieval"]["median_ms"],
+        "optmem": optmem["exact_retrieval"]["median_ms"],
+    }
+    exact_context = {
+        "iris_memory": iris["exact_retrieval"]["estimated_context_tokens"],
+        "optmem": optmem["exact_retrieval"]["estimated_context_tokens"],
+    }
+    graph_latency = {
+        "iris_memory": iris["graph_two_hop"]["median_ms"],
+        "graphify": graphify["graph_two_hop"]["median_ms"],
+    }
+    graph_context = {
+        "iris_memory": iris["graph_two_hop"]["estimated_context_tokens"],
+        "graphify": graphify["graph_two_hop"]["estimated_context_tokens"],
+    }
     return {
-        "schema": "iris-baseline-comparison-v1",
+        "schema": "iris-baseline-comparison-v2",
         "methodology": {
             "event_count": event_count,
             "graph_nodes": graph_nodes,
@@ -562,6 +608,8 @@ def run(
                 "readiness is reported separately.",
                 "Graphify is evaluated as a graph navigator, not as an event-memory store.",
                 "Functional gates are not a weighted universal score.",
+                "Peak RAM, CPU energy, maintenance labor and public-dataset answer "
+                "quality are not measured in this synthetic run.",
             ],
         },
         "environment": {
@@ -576,6 +624,38 @@ def run(
             "graphify": graphify,
         },
         "functional_gates": functional,
+        "efficiency_envelope": {
+            "definition": (
+                "correct useful work divided by consumed time, context, storage and "
+                "operational cost"
+            ),
+            "selection_rule": (
+                "qualify on every mandatory capability first; compare resource vectors "
+                "only among systems that complete the same task"
+            ),
+            "operational_qualification": qualification,
+            "specialized_lanes": {
+                "exact_event_lookup": {
+                    "eligible": ["iris_memory", "optmem"],
+                    "latency_ms": exact_latency,
+                    "estimated_context_tokens": exact_context,
+                    "latency_winner": min(exact_latency, key=exact_latency.get),
+                    "context_winner": min(exact_context, key=exact_context.get),
+                },
+                "structural_two_hop": {
+                    "eligible": ["iris_memory", "graphify"],
+                    "latency_ms": graph_latency,
+                    "estimated_context_tokens": graph_context,
+                    "latency_winner": min(graph_latency, key=graph_latency.get),
+                    "context_winner": min(graph_context, key=graph_context.get),
+                },
+            },
+            "universal_composite_score": None,
+            "reason_no_composite": (
+                "weights would encode an unstated product decision and let cheap, "
+                "unsupported operations hide mandatory failures"
+            ),
+        },
         "workload_recommendation": {
             "operational_agent_memory": "iris_memory",
             "codebase_structural_navigation": "graphify",

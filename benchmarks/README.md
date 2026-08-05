@@ -36,7 +36,10 @@ uv run python benchmarks/compare_baselines.py \
 
 The workload covers exact retrieval, historical/current facts, project-scope
 isolation, two-hop structural traversal, bounded context and audited
-redaction. The measured 2026-08-05 run and interpretation are documented in
+redaction. Schema v2 first qualifies mandatory capabilities and then reports a
+Pareto envelope for latency and estimated context use; it deliberately emits no
+universal weighted score. The measured 2026-08-05 run and interpretation are
+documented in
 [`docs/COMPARATIVE_BENCHMARK.md`](../docs/COMPARATIVE_BENCHMARK.md).
 
 The documented rerun preserves the original results as the baseline and records

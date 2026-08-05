@@ -1,8 +1,8 @@
 # Comparative efficiency benchmark
 
-Status: measured and remeasured after the graph-import optimization on
-2026-08-05; suitable for an architecture decision, not a claim of universal
-memory quality.
+Status: measured with the multidimensional efficiency schema v2 after the
+graph-import optimization on 2026-08-05; suitable for an architecture decision,
+not a claim of universal memory quality.
 
 ## Decision
 
@@ -29,6 +29,26 @@ Two scales were run: 1,000 events plus a 1,000-node/999-edge chain with seven
 query repetitions; and 10,000 events plus a 10,000-node/9,999-edge chain with
 15 repetitions.
 
+## Efficiency model
+
+Efficiency here means **correct useful work per consumed resource**, not raw
+speed. It is evaluated as a vector rather than an arbitrary average:
+
+- task correctness and coverage of mandatory capabilities;
+- latency and throughput;
+- context consumed per correct result;
+- storage and write amplification;
+- model/API work and readiness after ingestion;
+- isolation, provenance, deletion and recovery behavior;
+- scaling and operational complexity.
+
+The decision uses a constraint followed by a Pareto comparison. A candidate
+must first complete every mandatory operational task. Only systems that complete
+the same task are compared on time, context and storage. An unsupported task is
+not counted as a zero-cost success, and no weighted universal score is emitted:
+weights would be a product decision and could allow cheap failures to hide a
+missing mandatory capability.
+
 ## Functional result
 
 | Required capability | Iris Memory | OptMem | Graphify |
@@ -40,6 +60,10 @@ query repetitions; and 10,000 events plus a 10,000-node/9,999-edge chain with
 | Bounded context | pass | pass | pass |
 | Audited payload redaction | pass | unsupported | unsupported |
 | **Total operational gates** | **6/6** | **2/6** | **3/6** |
+
+Therefore Iris Memory is the only system qualified for the complete operational
+workload. That establishes feasibility and effectiveness, not dominance in
+every resource dimension.
 
 OptMem returned the obsolete and current values together, returned a marker
 from another project scope, and could not make `wake` ready without its pending
@@ -56,20 +80,31 @@ graph JSON alone.
 
 | Measure | Iris Memory | OptMem | Graphify |
 | --- | ---: | ---: | ---: |
-| Exact query | 49.1 ms | **33.7 ms** | not an event query |
-| Two-hop graph query | **63.4 ms** | unsupported | 383.9 ms |
-| Exact output | 447 bytes | **67 bytes** | not comparable |
+| Exact query | 54.7 ms | **32.9 ms** | not an event query |
+| Two-hop graph query | **67.5 ms** | unsupported | 409.8 ms |
+| Exact output | 449 bytes / 113 est. tokens | **67 bytes / 17 est. tokens** | not comparable |
 | Two-hop graph output | 5,336 bytes | unsupported | **469 bytes** |
-| Event ingestion | 513.5 events/s | **128,761 events/s bulk** | unsupported |
-| Graph projection import | **61,944 nodes+edges/s** | unsupported | prebuilt input |
-| Checkpointed/fixture storage | 20.4 MB | 3.20 MB | 3.22 MB |
-| Audited redaction | 25.3 ms | unsupported | unsupported |
+| Event ingestion | 621 events/s | **153,282 events/s bulk** | unsupported |
+| Graph projection import | **53,433 nodes+edges/s** | unsupported | prebuilt input |
+| Checkpointed/fixture storage | 21.1 MB | 3.20 MB | 3.22 MB |
+| Audited redaction | 20.8 ms | unsupported | unsupported |
 
 OptMem's ingestion lead is deliberately not presented as an equivalent
 durability result: it bulk-imports plain text, while Iris confirms each
 transactional event and maintains indexes and a verifiable ledger. Graphify's
 compact structural response is valuable for agent context even though its
 fresh-process query is slower in this fixture.
+
+The specialized lanes have different efficient frontiers:
+
+- **exact raw-log lookup:** OptMem uses less time, context and storage;
+- **two-hop structure:** Iris uses less wall time after projection, while
+  Graphify uses about 11.3x less output context (118 versus 1,331 estimated
+  tokens);
+- **temporal, scoped and audited operational memory:** only Iris completes the
+  tasks, so the other systems have no cost per correct result to compare;
+- **complete IRIS workload:** Iris is the sole qualified candidate, while the
+  hybrid stack preserves Graphify's context advantage for structural work.
 
 ## Scaling observation
 
@@ -123,6 +158,9 @@ using either external system alone:
 
 This benchmark validates implementation capabilities and local efficiency. It
 does not prove answer quality on human conversations or agent trajectories.
+It also does not yet measure peak RAM, CPU/energy use, maintenance labor or
+production model/API cost. Consequently, it supports the architectural choice
+but does not justify calling Iris universally more efficient.
 The next gate is the frozen public-dataset matrix in `docs/BENCHMARKS.md`, with
 Recall@k/MRR/nDCG, temporal accuracy, stale-fact rate, answer correctness,
 token cost, cold-cache latency, concurrency and confidence intervals. Until
