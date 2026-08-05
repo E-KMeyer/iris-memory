@@ -517,18 +517,28 @@ def test_missing_structural_operand_keeps_reduction_target_unknown() -> None:
 
 @pytest.mark.parametrize(
     "tamper",
-    ["missing_ci", "short_observations", "wrong_count", "wrong_raw_hash", "gate_hash"],
+    [
+        "missing_ci",
+        "short_observations",
+        "wrong_count",
+        "wrong_raw_hash",
+        "gate_hash",
+        "truncated_series",
+        "duplicate_scale",
+        "wrong_scale",
+    ],
 )
 def test_series_measurement_evidence_fails_closed(tamper: str) -> None:
     iris, optmem, graphify = _system_results()
-    point = DASHBOARD._series_point(
+    config = {"events": 100, "graph_nodes": 100, "repeats": 3, "samples": 3}
+    series = _dashboard_series(
         iris=iris,
         optmem=optmem,
         graphify=graphify,
-        events=100,
-        graph_nodes=100,
+        config=config,
     )
-    point = copy.deepcopy(point)
+    series = copy.deepcopy(series)
+    point = series[0]
     exact = point["task_evidence"]["exact_event"]["iris_memory"]
     if tamper == "missing_ci":
         exact["median_ci95_ms"] = None
@@ -538,20 +548,26 @@ def test_series_measurement_evidence_fails_closed(tamper: str) -> None:
         exact["sample_count"] = 2
     elif tamper == "wrong_raw_hash":
         exact["raw_output"] += " tampered"
-    else:
+    elif tamper == "gate_hash":
         bounded = point["gate_evidence"]["iris_memory"]["bounded_context"][
             "details"
         ]
         bounded["raw_output"] += " tampered"
+    elif tamper == "truncated_series":
+        series.pop()
+    elif tamper == "duplicate_scale":
+        series[1]["events"] = series[0]["events"]
+    else:
+        series[1]["graph_nodes"] += 1
 
     result = DASHBOARD._assemble_result(
         iris=iris,
         optmem=optmem,
         graphify=graphify,
         provenance=_provenance(),
-        config={"events": 100, "graph_nodes": 100, "repeats": 3, "samples": 2},
+        config=config,
         elapsed_seconds=1.25,
-        series=[point],
+        series=series,
     )
 
     protocol = result["measurement_protocol"]
@@ -563,27 +579,30 @@ def test_series_measurement_evidence_fails_closed(tamper: str) -> None:
     ]
     assert audit["valid"] is False
     assert audit["errors"]
+    decision = result["independent_readiness"]["decision"]
+    assert decision["status"] == "invalid_evidence"
+    assert "proveniência" not in decision["headline"].lower()
 
 
 def test_final_readiness_requires_every_measured_point_to_pass() -> None:
     iris, optmem, graphify = _system_results()
-    earlier = DASHBOARD._series_point(
+    config = {"events": 100, "graph_nodes": 100, "repeats": 3, "samples": 3}
+    series = _dashboard_series(
         iris=iris,
         optmem=optmem,
         graphify=graphify,
-        events=10,
-        graph_nodes=3,
+        config=config,
     )
-    earlier["independent_gates"]["iris_memory"]["exact_event_retrieval"] = False
+    series[0]["independent_gates"]["iris_memory"]["exact_event_retrieval"] = False
 
     result = DASHBOARD._assemble_result(
         iris=iris,
         optmem=optmem,
         graphify=graphify,
         provenance=_provenance(),
-        config={"events": 100, "graph_nodes": 100, "repeats": 3, "samples": 2},
+        config=config,
         elapsed_seconds=1.25,
-        series=[earlier],
+        series=series,
     )
 
     qualification = result["independent_readiness"]["qualification"]["iris_memory"]
