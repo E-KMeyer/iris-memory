@@ -358,6 +358,7 @@ def import_graphify(
 
         node_ids: dict[str, str] = {}
         node_labels: dict[str, str] = {}
+        search_rows: list[tuple[str, str, str, str]] = []
         for node in parsed_nodes:
             external_id = str(node["id"])
             node_id = _stable_id("gn_", project, external_id)
@@ -410,21 +411,22 @@ def import_graphify(
                     import_id,
                 ),
             )
-            MemoryStore._index_document(
-                connection,
-                doc_type="graph_node",
-                doc_id=node_id,
-                project=project,
-                text=" ".join(
-                    part
-                    for part in (
-                        label,
-                        str(kind or ""),
-                        str(node.get("source_file", "")),
-                        str(community or ""),
-                    )
-                    if part
-                ),
+            search_rows.append(
+                (
+                    "graph_node",
+                    node_id,
+                    project,
+                    " ".join(
+                        part
+                        for part in (
+                            label,
+                            str(kind or ""),
+                            str(node.get("source_file", "")),
+                            str(community or ""),
+                        )
+                        if part
+                    ),
+                )
             )
 
         for parsed_edge in parsed_edges:
@@ -477,13 +479,23 @@ def import_graphify(
                     import_id,
                 ),
             )
-            MemoryStore._index_document(
-                connection,
-                doc_type="graph_edge",
-                doc_id=edge_id,
-                project=project,
-                text=f"{node_labels[external_source]} {relation} {node_labels[external_target]}",
+            search_rows.append(
+                (
+                    "graph_edge",
+                    edge_id,
+                    project,
+                    f"{node_labels[external_source]} {relation} "
+                    f"{node_labels[external_target]}",
+                )
             )
+
+        # The project-wide graph FTS rows were deleted once above. Calling
+        # `_index_document` here would repeat an unindexed DELETE for every row,
+        # making a rebuild quadratic as the FTS table grows.
+        connection.executemany(
+            "INSERT INTO search_fts(doc_type, doc_id, project, text) VALUES (?, ?, ?, ?)",
+            search_rows,
+        )
 
         persisted_nodes = connection.execute(
             "SELECT count(*) FROM graph_nodes WHERE project = ? AND active = 1",
@@ -493,7 +505,18 @@ def import_graphify(
             "SELECT count(*) FROM graph_edges WHERE project = ? AND active = 1",
             (project,),
         ).fetchone()[0]
-        if persisted_nodes != len(parsed_nodes) or persisted_edges != len(parsed_edges):
+        persisted_search_rows = connection.execute(
+            """
+            SELECT count(*) FROM search_fts
+            WHERE project = ? AND doc_type IN ('graph_node', 'graph_edge')
+            """,
+            (project,),
+        ).fetchone()[0]
+        if (
+            persisted_nodes != len(parsed_nodes)
+            or persisted_edges != len(parsed_edges)
+            or persisted_search_rows != len(search_rows)
+        ):
             raise ValueError(
                 "Graphify projection count mismatch after import; transaction was rolled back"
             )

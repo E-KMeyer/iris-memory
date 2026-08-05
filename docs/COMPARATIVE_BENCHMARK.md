@@ -1,7 +1,8 @@
 # Comparative efficiency benchmark
 
-Status: measured on 2026-08-05; suitable for an architecture decision, not a
-claim of universal memory quality.
+Status: measured and remeasured after the graph-import optimization on
+2026-08-05; suitable for an architecture decision, not a claim of universal
+memory quality.
 
 ## Decision
 
@@ -60,7 +61,7 @@ graph JSON alone.
 | Exact output | 447 bytes | **67 bytes** | not comparable |
 | Two-hop graph output | 5,336 bytes | unsupported | **469 bytes** |
 | Event ingestion | 513.5 events/s | **128,761 events/s bulk** | unsupported |
-| Graph projection import | 260.9 nodes+edges/s | unsupported | prebuilt input |
+| Graph projection import | **61,944 nodes+edges/s** | unsupported | prebuilt input |
 | Checkpointed/fixture storage | 20.4 MB | 3.20 MB | 3.22 MB |
 | Audited redaction | 25.3 ms | unsupported | unsupported |
 
@@ -72,20 +73,38 @@ fresh-process query is slower in this fixture.
 
 ## Scaling observation
 
-From 1k to 10k:
+The initial run exposed nonlinear graph-import behavior. The same frozen
+fixtures were rerun after replacing redundant per-document FTS deletes with one
+project-scoped delete and a transactional bulk insert:
+
+| Scale | Before | After | Speedup | After throughput |
+| --- | ---: | ---: | ---: | ---: |
+| 1k nodes + 999 edges | 0.743 s | 0.030 s | 24.7x | 66,398 items/s |
+| 10k nodes + 9,999 edges | 76.648 s | 0.323 s | **237.4x** | 61,944 items/s |
+
+The 10x optimized scale required 10.7x the time, replacing the previous
+approximately quadratic curve with a near-linear one at the measured sizes. An
+additional import-only probe loaded 100,000 nodes and 99,999 edges in 6.62
+seconds (30,228 items/s), with all 199,999 FTS rows present.
+
+The original cross-system run also observed:
 
 - Iris exact-query median moved from 44.3 ms to 49.1 ms;
 - Iris two-hop-query median moved from 50.9 ms to 63.4 ms;
 - Graphify two-hop-query median moved from 171.4 ms to 383.9 ms;
 - OptMem exact-query median moved from 22.7 ms to 33.7 ms;
 - Iris event throughput fell from 1,486 to 514 events/s;
-- Iris graph-import throughput fell from 2,691 to 261 nodes+edges/s.
+- Iris graph-import throughput falling from 2,691 to 261 nodes+edges/s before
+  the optimization.
 
-The last result is a production blocker for large synchronous rebuilds. The
-current importer took 76.6 seconds at 10k nodes/9,999 edges. It should run as a
-background projection, and its per-row SQLite/FTS path needs batching or other
-measured optimization before production-scale use. Query latency itself stayed
-comparatively stable.
+The measured 10k blocker is resolved. The import remains one atomic
+`BEGIN IMMEDIATE` transaction, and failure injection during the bulk FTS write
+confirmed complete rollback of the active import, graph rows, search rows and
+activation audit. Large rebuilds should still run as background projections:
+the transaction holds the single-writer lock, and the current `search_rows`
+buffer adds O(nodes + edges) memory. Chunked insertion without intermediate
+commits is the next option if graphs reach hundreds of thousands or millions of
+entities. Query latency stayed comparatively stable.
 
 ## What this validates
 

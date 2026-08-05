@@ -38,3 +38,8 @@ The workload covers exact retrieval, historical/current facts, project-scope
 isolation, two-hop structural traversal, bounded context and audited
 redaction. The measured 2026-08-05 run and interpretation are documented in
 [`docs/COMPARATIVE_BENCHMARK.md`](../docs/COMPARATIVE_BENCHMARK.md).
+
+The documented rerun preserves the original results as the baseline and records
+the optimized graph-import result separately: 76.648 seconds before and 0.323
+seconds after at 10k nodes/9,999 edges. Keep both JSON outputs outside version
+control under `benchmark-results/` when reproducing an optimization.

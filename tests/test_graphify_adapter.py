@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import zlib
+from contextlib import contextmanager
 
 import pytest
 
@@ -84,6 +86,19 @@ def test_new_snapshot_deactivates_removed_nodes(store, tmp_path):
         import_graphify(store, graph, project="code")
     with pytest.raises(ValueError, match="shrink_reason"):
         import_graphify(store, graph, project="code", allow_shrink=True)
+
+    preserved = HybridRetriever(store).search("UserDatabase", project="code", limit=10)
+    assert any("UserDatabase" in hit.text for hit in preserved)
+    with store._connect() as connection:
+        assert connection.execute(
+            "SELECT count(*) FROM graph_import_activations WHERE project = 'code'"
+        ).fetchone()[0] == 1
+        assert connection.execute(
+            """
+            SELECT count(*) FROM search_fts
+            WHERE project = 'code' AND doc_type IN ('graph_node', 'graph_edge')
+            """
+        ).fetchone()[0] == 5
 
     import_graphify(
         store,
@@ -187,6 +202,131 @@ def test_reimporting_an_inactive_snapshot_restores_its_projection(store, tmp_pat
     hits = HybridRetriever(store).search("Database A", project="code", limit=10)
     assert any("Database A" in hit.text for hit in hits)
     assert not any("Database B" in hit.text for hit in hits)
+    with store._connect() as connection:
+        indexed = {
+            row["doc_type"]: row["count"]
+            for row in connection.execute(
+                """
+                SELECT doc_type, count(*) AS count FROM search_fts
+                WHERE project = 'code' AND doc_type IN ('graph_node', 'graph_edge')
+                GROUP BY doc_type
+                """
+            )
+        }
+    assert indexed == {"graph_edge": 2, "graph_node": 3}
+
+
+def test_graph_reindex_preserves_non_graph_search_rows(store, tmp_path):
+    store.append_event("Retained operational evidence", project="code")
+    graph = tmp_path / "graph.json"
+    _write_graph(graph, database_label="Database A")
+    import_graphify(store, graph, project="code")
+    _write_graph(graph, database_label="Database B")
+    import_graphify(store, graph, project="code")
+
+    with store._connect() as connection:
+        indexed = {
+            row["doc_type"]: row["count"]
+            for row in connection.execute(
+                """
+                SELECT doc_type, count(*) AS count FROM search_fts
+                WHERE project = 'code'
+                GROUP BY doc_type
+                """
+            )
+        }
+
+    assert indexed == {"event": 1, "graph_edge": 2, "graph_node": 3}
+    hits = HybridRetriever(store).search("Retained operational evidence", project="code")
+    assert any(hit.doc_type == "event" for hit in hits)
+
+
+def test_graph_import_replaces_fts_projection_with_one_delete(store, tmp_path, monkeypatch):
+    graph = tmp_path / "graph.json"
+    _write_graph(graph)
+    statements = []
+    connect = store._connect
+
+    def traced_connect():
+        connection = connect()
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr(store, "_connect", traced_connect)
+    import_graphify(store, graph, project="code")
+
+    fts_deletes = [
+        statement
+        for statement in statements
+        if statement.lstrip().casefold().startswith("delete from search_fts")
+    ]
+    assert len(fts_deletes) == 1
+
+
+def test_bulk_fts_failure_rolls_back_the_complete_projection(store, tmp_path, monkeypatch):
+    graph = tmp_path / "graph.json"
+    _write_graph(graph, database_label="Database A")
+    first = import_graphify(store, graph, project="code")
+    _write_graph(graph, database_label="Database B")
+    write = store._write
+
+    class FailingBulkConnection:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def execute(self, *args, **kwargs):
+            return self.connection.execute(*args, **kwargs)
+
+        def executemany(self, sql, parameters):
+            if "INSERT INTO search_fts" in sql:
+                iterator = iter(parameters)
+                self.connection.execute(sql, next(iterator))
+                raise sqlite3.OperationalError("injected bulk FTS failure")
+            return self.connection.executemany(sql, parameters)
+
+    @contextmanager
+    def failing_write():
+        with write() as connection:
+            yield FailingBulkConnection(connection)
+
+    monkeypatch.setattr(store, "_write", failing_write)
+    with pytest.raises(sqlite3.OperationalError, match="injected bulk FTS failure"):
+        import_graphify(store, graph, project="code")
+
+    with store._connect() as connection:
+        active_import = connection.execute(
+            "SELECT id FROM graph_imports WHERE project = 'code' AND active = 1"
+        ).fetchone()[0]
+        activations = connection.execute(
+            "SELECT count(*) FROM graph_import_activations WHERE project = 'code'"
+        ).fetchone()[0]
+        active_graph_ids = {
+            row["id"]
+            for row in connection.execute(
+                """
+                SELECT id FROM graph_nodes WHERE project = 'code' AND active = 1
+                UNION ALL
+                SELECT id FROM graph_edges WHERE project = 'code' AND active = 1
+                """
+            )
+        }
+        indexed_graph_ids = {
+            row["doc_id"]
+            for row in connection.execute(
+                """
+                SELECT doc_id FROM search_fts
+                WHERE project = 'code' AND doc_type IN ('graph_node', 'graph_edge')
+                """
+            )
+        }
+
+    assert active_import == first.id
+    assert activations == 1
+    assert indexed_graph_ids == active_graph_ids
+    old_hits = HybridRetriever(store).search("Database A", project="code", limit=10)
+    new_hits = HybridRetriever(store).search("Database B", project="code", limit=10)
+    assert any("Database A" in hit.text for hit in old_hits)
+    assert not any("Database B" in hit.text for hit in new_hits)
 
 
 def test_real_graphify_fields_and_compressed_source_are_preserved(store, tmp_path):
