@@ -1,94 +1,148 @@
 # Validation record
 
-Validation date: 2026-08-05. This records local evidence for experimental
-`0.2.0`; it is not a production certification.
+Validation date: 2026-08-05. This is local engineering evidence for
+experimental `0.2.0`, not a production certification or a universal memory
+ranking.
 
 ## Frozen upstreams
 
-- Graphify `4e7e6b1f7e0df10ed07d5f28f9189bbde42940f1`, package `0.9.33`;
-- OptMem `1fb164cf39028047781f72ac3bb1e5a691c1dcb0`.
+- Graphify commit `4e7e6b1f7e0df10ed07d5f28f9189bbde42940f1`, package
+  `0.9.33`;
+- OptMem commit `1fb164cf39028047781f72ac3bb1e5a691c1dcb0`.
 
-Exact metadata is in `research-sources.lock.json`; interpretation is in
-`SOURCE_AUDIT.md`.
+Exact metadata is in [`research-sources.lock.json`](../research-sources.lock.json);
+the clean-room interpretation is in [`SOURCE_AUDIT.md`](SOURCE_AUDIT.md).
 
-## Local gates
+## Local release gates
+
+The final code gates were executed on Linux x86-64 with Python `3.13.13` and
+SQLite `3.53.1`:
 
 ```text
-uv lock --check       passed
-ruff check .          passed
-pytest                49 passed
-uv build              wheel and source distribution built
-clean wheel install   init/add/search/forget/verify passed
+uv lock --check                                      passed
+uv run ruff check .                                  passed
+uv run pytest                                        131 passed
+uv run python benchmarks/run_synthetic.py \
+  --events 100 --repeats 2                           4/4 cases passed
+uv build                                              wheel + sdist built
+clean wheel install                                  passed
+browser verification at 1600×1000                   passed
 ```
 
-Covered regressions include:
+The 131 tests cover, among other regressions:
 
-- 64 concurrent appenders and chain/checkpoint verification;
-- atomic event batches, full-input prevalidation, contiguous concurrent ranges,
-  global chain order and injected rollback of envelope/payload/FTS/checkpoint;
-- immutable envelopes and hash-bound payloads;
-- audited text/source/metadata redaction and direct-delete rejection;
-- redaction-driven fact, FTS, and summary invalidation;
-- atomic/idempotent fact creation, corroboration, and project scope;
-- timezone normalization, historical/current facts, and retrograde rejection;
-- future/superseded evidence exclusion;
-- semantic-backend cross-project injection;
-- context overflow under the documented estimator, bounded graph depth and
-  deduplicated graph provenance/endpoints;
-- malformed/dangling Graphify input, rollback, identity shrink guard, parallel
-  edge preservation, source commit fields, and stale learning;
-- OptMem append growth, full preflight, invalid dates, rewrite detection and
-  all-or-none local import rollback, plus replay suppression after redaction;
-- summary configuration invalidation, cache reuse, corruption, and FTS repair.
+- atomic batch prevalidation, one-transaction durability, chain order,
+  checkpoint/FTS rollback and contiguous concurrent sequence ranges;
+- immutable envelopes, hash-bound private payloads and audited redaction;
+- replay-safe OptMem tombstones, append growth, rewrite/truncation rejection,
+  legacy ambiguity and all-or-none import;
+- temporal fact truth, project isolation, bounded context, exact two-hop graph
+  depth and endpoint citations;
+- Graphify import identity, shrink detection, malformed/dangling input and
+  transactional projection rollback;
+- benchmark correctness gates, raw observations, deterministic bootstrap CI95,
+  raw-output hashes, exact sweep coordinates and displayed-metric binding;
+- dirty/changing source rejection for Iris, Graphify and OptMem;
+- dashboard SSE/HTTP behavior, cross-origin and media-type rejection, and
+  PID-to-health-port lifecycle safety.
+
+## Decision-grade comparison artifacts
+
+The public schema-v3 artifacts were generated from clean Iris commit
+`ac3549edf669d1e94cc9ea5457c961e39085c6bc`. They contain synthetic data only,
+all timing observations, deterministic bootstrap intervals, raw outputs and
+digests, plus commit/tree/runtime provenance:
+
+| Workload | Artifact | SHA-256 |
+| --- | --- | --- |
+| 1,000 events + 1,000 nodes; 7 repetitions | [`comparison-v3-1k.json`](benchmark-artifacts/comparison-v3-1k.json) | `aff4ab05c937d12cb1758c0ca49117d34e2572815070a6ed27ffd11296a9f8a0` |
+| 10,000 events + 10,000 nodes; 15 repetitions | [`comparison-v3-10k.json`](benchmark-artifacts/comparison-v3-10k.json) | `c6b844ee69c2ce2e6977cf497f0405c200fb946f330025fc84df3db566347822` |
+
+Both artifacts are decision-eligible under their frozen protocol. Iris passes
+all six post-projection operational gates; OptMem and Graphify each pass two.
+The resource result remains a Pareto set: OptMem leads the minimal-log lane,
+Graphify uses the least structural context, and Iris is the only candidate that
+completes temporal, scoped, atomic and audited operational-memory work. Exact
+numbers and limitations are in
+[`COMPARATIVE_BENCHMARK.md`](COMPARATIVE_BENCHMARK.md).
+
+The independent-system dashboard adds native structural extraction as an
+eighth gate. The measured state is Iris `7/8`, OptMem `3/8`, Graphify `3/8`;
+none is declared independently complete. This is intentionally separate from
+the recommended Iris-ledger plus Graphify-projection architecture.
+
+## Live dashboard verification
+
+A real local run used 10 events, 3 graph nodes, 3 query repetitions and the
+collapsed single valid load point. The evidence audit returned `valid: true`:
+the expected coordinate, every observation, sample count, deterministic CI95,
+raw-output digest, readiness gate, qualification flag and displayed chart value
+matched. On a clean source tree its global decision was `gap`, not a winner.
+
+Playwright then verified the completed result at `1600×1000`:
+
+- the protocol was visibly valid and the global 8-gate decision was present;
+- seven metric tabs and eight SVGs (seven live plus one analysis chart) rendered;
+- unsupported work displayed `N/D`;
+- non-equivalent total storage and asymmetric-process ingestion stayed
+  diagnostic, with no position;
+- exact-latency context disclosed the rich-JSON versus raw-line asymmetry;
+- no console/page/request errors or horizontal overflow occurred.
+
+The server was stopped after validation. The UI test is deterministic and uses
+no CDN or external media.
+
+## Synthetic regression smoke
+
+The required `100`-event/`2`-repeat smoke ran on clean commit
+`6cf28f4b4eee932b0019fd73c958e35671a9f3f2`:
+
+| Check | Observation |
+| --- | ---: |
+| isolated cases | 4/4 passed |
+| total ledger events | 104 |
+| ingest elapsed | 0.0613 s |
+| warm p50 / p95 / p99 | 0.858 / 3.313 / 3.313 ms |
+| checkpointed storage | 356,352 bytes |
+| mean context proxy | 182.5 |
+
+The cases cover exact hash retrieval, historical/current truth, scoped
+two-hop structural evidence and graph ablation. Timings are machine-load and
+cache sensitive; this smoke is a regression gate, not cross-system evidence.
 
 ## Graphify self-analysis
 
-Graphify `0.9.33` generated a local, ignored navigation artifact without a
-model/API call:
+Graphify `0.9.33` refreshed the ignored local navigation graph from commit
+`6cf28f4b` without a model/API call:
 
-- 266 supplied nodes and 603 raw edges;
-- 69 dangling endpoint edge occurrences;
-- 23 same-endpoint groups that a simple graph could collapse;
-- no exact duplicate edges;
-- a cross-module query connected `MemoryStore`, `Redaction`,
-  `HybridRetriever`, `GraphifyImport`, the CLI, schema, and tests;
-- Graphify's local token estimator reported 14,700 corpus words, about 5,600
-  tokens per sample query, and 3.5x reduction versus its naive estimate.
+- 70 files and approximately 85,244 corpus words;
+- 688 nodes, 1,364 edges and 52 communities;
+- 93% extracted, 7% inferred and 0% ambiguous edges;
+- no import cycles;
+- the efficiency query connected `_measurement_evidence_audit`,
+  `_series_metric_errors`, `_paired_sweep`, source/runtime provenance, the
+  dashboard, both baseline adapters and their tests.
 
-These figures are diagnostics for this revision, not stable product claims.
-`graphify-out/` is intentionally ignored.
+These figures describe that source revision and are not stable product
+performance claims. `graphify-out/` remains local and ignored.
 
-## Synthetic smoke benchmark
+## Packaging and publication
 
-Command:
+`uv build` produced both `iris_memory-0.2.0-py3-none-any.whl` and the source
+distribution. A fresh virtual environment installed the wheel and passed
+`init → add → search → forget → search → verify`; the forgotten payload no
+longer appeared and the chain remained valid.
 
-```bash
-uv run python benchmarks/run_synthetic.py --events 1000 --repeats 20
-```
+The source distribution contains the two reviewed schema-v3 JSON artifacts and
+their manifest. Ad-hoc outputs under `benchmark-results/`, generated graphs,
+virtual environments, local databases, captures and build products remain
+ignored.
 
-Environment: Python 3.13.13, SQLite 3.53.1, Linux x86-64.
+## Remaining decision gates
 
-| Check | Result |
-|---|---:|
-| isolated cases | 4/4 passed |
-| total ledger events | 1,004 |
-| ingest time | 0.626 s |
-| warm p50 | 1.00 ms |
-| warm p95 | 3.34 ms |
-| warm p99 | 6.74 ms |
-| checkpointed storage | 1,339,392 bytes |
-| mean context estimate | 171.8 tokens |
-
-Cases cover a graph-only two-hop result with zero-depth ablation, historical
-fact, current fact, exact hash, and forbidden cross-project evidence. Machine
-load and filesystem cache affect timing. This is a regression smoke test, not
-evidence that Iris Memory beats either research baseline.
-
-## Packaging and publication gates
-
-The source distribution contains only source, tests, synthetic benchmark,
-documentation, notices, and packaging metadata. A wheel installed into a new
-virtual environment successfully executed the complete
-`init → add → search → forget → verify` flow. Generated graphs, virtual
-environments, distributions, local databases, and benchmark result files are
-excluded from repository history.
+Current evidence does not measure public long-memory answer quality, CPU time,
+peak RAM, energy, concurrency under load, maintenance effort or production
+model/API cost. The next ranking gate is the frozen public-dataset matrix in
+[`BENCHMARKS.md`](BENCHMARKS.md): Recall@k/MRR/nDCG, temporal and citation
+accuracy, stale-fact rate, tokens and cost per correct answer, CPU/RAM,
+cold-cache latency and confidence intervals.
