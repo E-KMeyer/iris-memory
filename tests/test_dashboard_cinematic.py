@@ -38,6 +38,12 @@ def test_cinematic_dashboard_assets_are_served_without_external_media() -> None:
         with urllib.request.urlopen(f"{origin}/cinematic.css") as response:  # noqa: S310
             stylesheet = response.read().decode("utf-8")
             assert response.headers.get_content_type() == "text/css"
+        with urllib.request.urlopen(f"{origin}/app.js") as response:  # noqa: S310
+            application = response.read().decode("utf-8")
+            assert response.headers.get_content_type() in {
+                "application/javascript",
+                "text/javascript",
+            }
     finally:
         server.shutdown()
         server.server_close()
@@ -55,6 +61,9 @@ def test_cinematic_dashboard_assets_are_served_without_external_media() -> None:
     assert 'id="readiness-decision"' in index
     assert "oito gates independentes" in index
     assert 'id="ingest-boundary"' in index
+    assert 'id="run-stage-progress"' in index
+    assert 'aria-label="Progresso da etapa atual"' in index
+    assert 'aria-busy="false"' in index
     assert "Ingestão diagnóstica" in index
     assert "não é ranking universal" in index
     assert index.count('data-metric="') == 7
@@ -65,4 +74,51 @@ def test_cinematic_dashboard_assets_are_served_without_external_media() -> None:
     assert "--optmem: #008dff" in stylesheet
     assert "--graphify: #14d9ef" in stylesheet
     assert 'body[data-panel="review"] .live-panel' in stylesheet
+    assert ".chart-line-provisional" in stylesheet
+    assert ".chart-point-provisional" in stylesheet
+    assert "@keyframes stage-indeterminate" in stylesheet
+    assert "@keyframes reveal-segment" in stylesheet
     assert "prefers-reduced-motion: reduce" in stylesheet
+    assert 'ui.buttonLabel.textContent = running ? "Carregando" : "Start"' in application
+
+
+def test_streaming_ui_preserves_authoritative_results_and_recovers_event_gaps() -> None:
+    root = Path(__file__).parents[1]
+    application = (root / "benchmarks" / "dashboard" / "app.js").read_text(
+        encoding="utf-8"
+    )
+    index = (root / "benchmarks" / "dashboard" / "index.html").read_text(
+        encoding="utf-8"
+    )
+    stylesheet = (
+        root / "benchmarks" / "dashboard" / "cinematic.css"
+    ).read_text(encoding="utf-8")
+
+    assert 'id="run-stage-system"' in index
+    assert 'id="run-stage-label"' in index
+    assert 'id="run-stage-detail"' in index
+    assert 'id="run-stage-progress"' in index
+    assert 'aria-busy="false"' in index
+
+    assert "provisional: null" in application
+    assert "function provisionalSample()" in application
+    assert "function getChartSeries(spec = null)" in application
+    assert "const latest = getSeries().at(-1);" in application
+    assert 'case "observation":' in application
+    assert 'case "timed_out":' in application
+    assert "state.provisional = null;" in application
+    assert '"data-provisional": "true"' in application
+    assert "visual-only-between-observed-endpoints-no-extrapolation" in application
+
+    assert "requestAnimationFrame" in application
+    assert "sequence <= state.lastSeq" in application
+    assert "sequence > state.lastSeq + 1" in application
+    assert 'fetch("/api/state", { cache: "no-store" })' in application
+    assert 'state.connectionState = "reconciling"' in application
+
+    assert '.stage-track[data-state="indeterminate"]' in stylesheet
+    assert ".chart-line-provisional" in stylesheet
+    assert ".chart-point-provisional" in stylesheet
+    assert "@keyframes reveal-segment" in stylesheet
+    assert "animation: none !important" in stylesheet
+    assert "overflow: hidden" in stylesheet

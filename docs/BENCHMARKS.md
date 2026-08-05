@@ -101,6 +101,13 @@ tuning.
 - schema migration and cache invalidation;
 - recovery after a partial Graphify update.
 
+The local dashboard `stress` campaign covers deterministic randomized fixtures,
+fresh-store ingest repetitions, excluded query warmups, per-point seeds, a
+bounded deadline and process-tree pressure snapshots. It is a heavy single-run
+regression instrument, not the complete saturation program above. Concurrency,
+kill/restart, long soak and public-dataset quality remain separate gates and
+must not be inferred from a successful dashboard run.
+
 ## Comparison rules
 
 - Freeze answer model, extraction model, embedder, prompts, tokenizer, token

@@ -164,10 +164,12 @@ def _dashboard_series(
     iris: dict[str, Any],
     optmem: dict[str, Any],
     graphify: dict[str, Any],
-    config: dict[str, int],
+    config: dict[str, Any],
 ) -> list[dict[str, Any]]:
     series: list[dict[str, Any]] = []
-    for events, graph_nodes in DASHBOARD._paired_sweep(config):
+    for workload in DASHBOARD._workload_plan(config):
+        events = workload["events"]
+        graph_nodes = workload["graph_nodes"]
         iris_point = copy.deepcopy(iris)
         optmem_point = copy.deepcopy(optmem)
         graphify_point = copy.deepcopy(graphify)
@@ -192,6 +194,20 @@ def _dashboard_series(
                 graphify=graphify_point,
                 events=events,
                 graph_nodes=graph_nodes,
+                workload=(
+                    {
+                        "fixture_seed": workload["fixture_seed"],
+                        "fixture_profile": workload["fixture_profile"],
+                        "event_semantic_sha256": DASHBOARD.BASELINE._fixture_manifest(
+                            events,
+                            workload["fixture_seed"],
+                            workload["fixture_profile"],
+                        )["semantic_sha256"],
+                        "graph_sha256": "a" * 64,
+                    }
+                    if config.get("profile") == "stress"
+                    else None
+                ),
             )
         )
     return series
@@ -227,19 +243,42 @@ def _provenance(*, reproducible: bool = True) -> dict[str, Any]:
 
 def test_validate_config_applies_defaults_and_bounds() -> None:
     assert DASHBOARD._validate_config({}) == {
-        "events": 1000,
-        "graph_nodes": 1000,
-        "repeats": 7,
-        "samples": 5,
+        "profile": "stress",
+        "events": 25_000,
+        "graph_nodes": 25_000,
+        "repeats": 11,
+        "samples": 8,
+        "warmups": 2,
+        "fixture_seed": 20_260_805,
+        "deadline_seconds": 1_800,
     }
     assert DASHBOARD._validate_config(
-        {"events": 100, "graph_nodes": 200, "repeats": 3, "samples": 4}
-    ) == {"events": 100, "graph_nodes": 200, "repeats": 3, "samples": 4}
+        {
+            "profile": "standard",
+            "events": 100,
+            "graph_nodes": 200,
+            "repeats": 3,
+            "samples": 4,
+        }
+    ) == {
+        "profile": "standard",
+        "events": 100,
+        "graph_nodes": 200,
+        "repeats": 3,
+        "samples": 4,
+        "warmups": 0,
+        "fixture_seed": 0,
+        "deadline_seconds": 600,
+    }
 
     with pytest.raises(ValueError, match="events must be between"):
         DASHBOARD._validate_config({"events": 9})
     with pytest.raises(ValueError, match="repeats must be an integer"):
         DASHBOARD._validate_config({"repeats": True})
+    with pytest.raises(ValueError, match="profile must be standard or stress"):
+        DASHBOARD._validate_config({"profile": "cinema"})
+    with pytest.raises(ValueError, match="warmups must be between"):
+        DASHBOARD._validate_config({"warmups": 6})
 
 
 def test_sweep_values_are_real_unique_points_with_exact_boundaries() -> None:
@@ -248,6 +287,206 @@ def test_sweep_values_are_real_unique_points_with_exact_boundaries() -> None:
     assert values == [10, 32, 100, 316, 1000]
     assert values == sorted(set(values))
     assert DASHBOARD._sweep_values(10, minimum=10, samples=5) == [10]
+
+
+def test_stress_workload_plan_is_seeded_reproducible_and_varied() -> None:
+    config = DASHBOARD._validate_config({})
+
+    first = DASHBOARD._workload_plan(config)
+    second = DASHBOARD._workload_plan(config)
+
+    assert first == second
+    assert len(first) == 8
+    assert first[-1]["events"] == 25_000
+    assert first[-1]["graph_nodes"] == 25_000
+    assert {point["fixture_profile"] for point in first} == {
+        "randomized_mixed"
+    }
+    assert len({point["fixture_seed"] for point in first}) == len(first)
+
+
+def test_resource_snapshot_records_local_pressure_without_dependencies() -> None:
+    snapshot = DASHBOARD._resource_snapshot()
+
+    assert snapshot["logical_cpu_count"] is None or snapshot["logical_cpu_count"] > 0
+    assert snapshot["temporary_disk_free_bytes"] > 0
+    assert snapshot["process_user_cpu_seconds"] >= 0
+    assert snapshot["children_user_cpu_seconds"] >= 0
+    assert isinstance(snapshot["platform"], str) and snapshot["platform"]
+
+
+def test_runtime_sequences_progress_and_keeps_provisional_out_of_series() -> None:
+    runtime = DASHBOARD.DashboardRuntime(
+        optmem_repo=Path("/tmp/optmem"), graphify_bin=Path("/tmp/graphify")
+    )
+    provisional = DASHBOARD._empty_provisional_point(
+        DASHBOARD._workload_plan(DASHBOARD._validate_config({}))[0]
+    )
+
+    runtime.publish(
+        {
+            "kind": "observation",
+            "point_index": 1,
+            "point_total": 8,
+            "events": 10,
+            "graph_nodes": 3,
+            "system": "iris_memory",
+            "stage": "ingest",
+            "stage_label": "MEDINDO INGESTÃO",
+            "completed": 1,
+            "total": 11,
+            "determinate": True,
+            "sample": provisional,
+        }
+    )
+    runtime.publish(
+        {
+            "kind": "progress",
+            "point_index": 1,
+            "point_total": 8,
+            "events": 10,
+            "graph_nodes": 3,
+            "system": "optmem",
+            "stage": "ingest",
+            "stage_label": "MEDINDO INGESTÃO",
+            "completed": 2,
+            "total": 11,
+            "determinate": True,
+        }
+    )
+
+    snapshot = runtime.snapshot()
+    assert snapshot["last_seq"] == 2
+    assert snapshot["series"] == []
+    assert snapshot["provisional"]["provisional"] is True
+    assert snapshot["progress"]["completed"] == 2
+    channel = runtime.subscribe()
+    subscribed = channel.get_nowait()
+    assert subscribed["kind"] == "snapshot"
+    assert subscribed["seq"] == 2
+
+
+def test_live_observations_publish_real_running_medians_only() -> None:
+    published: list[dict[str, Any]] = []
+    workload = DASHBOARD._workload_plan(DASHBOARD._validate_config({}))[0]
+    live = DASHBOARD._LivePointProgress(
+        publish=published.append,
+        workload=workload,
+        point_total=8,
+    )
+
+    live.observe(
+        {
+            "stage": "ingest",
+            "system": "iris_memory",
+            "completed": 1,
+            "total": 2,
+            "duration_ms": 10.0,
+        }
+    )
+    live.observe(
+        {
+            "stage": "ingest",
+            "system": "iris_memory",
+            "completed": 2,
+            "total": 2,
+            "duration_ms": 30.0,
+        }
+    )
+
+    assert [event["kind"] for event in published] == [
+        "observation",
+        "observation",
+    ]
+    assert published[-1]["aggregate_method"] == (
+        "median_of_completed_observations"
+    )
+    assert published[-1]["aggregate"] == pytest.approx(
+        workload["events"] / 0.020
+    )
+    provisional = published[-1]["sample"]
+    assert provisional["provisional"] is True
+    assert provisional["resource_views"]["ingest_items_per_second"][
+        "iris_memory"
+    ] == pytest.approx(workload["events"] / 0.020)
+
+
+def test_query_callback_task_selects_the_provisional_metric_lane() -> None:
+    published: list[dict[str, Any]] = []
+    workload = DASHBOARD._workload_plan(DASHBOARD._validate_config({}))[0]
+    live = DASHBOARD._LivePointProgress(
+        publish=published.append,
+        workload=workload,
+        point_total=8,
+    )
+
+    live.observe(
+        {
+            "kind": "timing_observation",
+            "stage": "query",
+            "task": "exact_retrieval",
+            "system": "iris_memory",
+            "completed": 1,
+            "total": 11,
+            "duration_ms": 12.5,
+        }
+    )
+
+    event = published[-1]
+    assert event["stage"] == "exact_retrieval"
+    assert event["stage_label"] == "MEDINDO RECUPERAÇÃO"
+    assert event["sample"]["resource_views"]["exact_latency_ms"][
+        "iris_memory"
+    ] == pytest.approx(12.5)
+
+    live.observe(
+        {
+            "kind": "timing_observation",
+            "stage": "query",
+            "task": "structural_two_hop",
+            "system": "graphify",
+            "completed": 1,
+            "total": 11,
+            "duration_ms": 31.25,
+        }
+    )
+
+    structural = published[-1]
+    assert structural["stage"] == "graph_two_hop"
+    assert structural["stage_label"] == "MEDINDO GRAFO"
+    assert structural["sample"]["resource_views"]["graph_latency_ms"][
+        "graphify"
+    ] == pytest.approx(31.25)
+
+
+def test_timeout_is_terminal_and_discards_provisional_evidence() -> None:
+    runtime = DASHBOARD.DashboardRuntime(
+        optmem_repo=Path("/tmp/optmem"), graphify_bin=Path("/tmp/graphify")
+    )
+    runtime.publish(
+        {
+            "kind": "observation",
+            "point_index": 1,
+            "point_total": 8,
+            "events": 10,
+            "graph_nodes": 3,
+            "system": "iris_memory",
+            "stage": "ingest",
+            "stage_label": "MEDINDO INGESTÃO",
+            "completed": 1,
+            "total": 11,
+            "determinate": True,
+            "sample": {"provisional": True},
+        }
+    )
+    runtime.publish({"kind": "timed_out", "message": "deadline exceeded"})
+
+    snapshot = runtime.snapshot()
+    assert snapshot["status"] == "timed_out"
+    assert snapshot["error"] == "deadline exceeded"
+    assert snapshot["provisional"] is None
+    assert snapshot["progress"] is None
+    assert snapshot["result"] is None
 
 
 def test_dashboard_handler_uses_http11_for_persistent_event_streams() -> None:
@@ -705,6 +944,42 @@ def test_complete_series_evidence_is_decision_eligible() -> None:
 
     assert result["methodology"]["measurement_evidence"]["valid"] is True
     assert result["measurement_protocol"]["conclusion_eligible"] is True
+
+
+def test_stress_series_requires_the_seeded_workload_identity() -> None:
+    iris, optmem, graphify = _system_results()
+    config = DASHBOARD._validate_config(
+        {
+            "profile": "stress",
+            "events": 100,
+            "graph_nodes": 100,
+            "repeats": 3,
+            "samples": 3,
+            "warmups": 0,
+        }
+    )
+    series = _dashboard_series(
+        iris=iris,
+        optmem=optmem,
+        graphify=graphify,
+        config=config,
+    )
+    series[1]["workload"]["fixture_seed"] += 1
+
+    result = DASHBOARD._assemble_result(
+        iris=iris,
+        optmem=optmem,
+        graphify=graphify,
+        provenance=_provenance(),
+        config=config,
+        elapsed_seconds=1.25,
+        series=series,
+    )
+
+    evidence = result["methodology"]["measurement_evidence"]
+    assert evidence["valid"] is False
+    assert "point_2.workload.fixture_seed" in evidence["errors"]
+    assert result["measurement_protocol"]["conclusion_eligible"] is False
 
 
 def test_final_readiness_requires_every_measured_point_to_pass() -> None:

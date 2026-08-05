@@ -80,6 +80,52 @@ def test_health_reports_stable_server_identity_and_run_state() -> None:
         thread.join(timeout=2)
 
 
+def test_event_stream_emits_sequence_ids_and_recovers_from_snapshot() -> None:
+    runtime = DASHBOARD.DashboardRuntime(
+        optmem_repo=Path("/tmp/optmem"), graphify_bin=Path("/tmp/graphify")
+    )
+    runtime.publish(
+        {
+            "kind": "progress",
+            "point_index": 1,
+            "point_total": 8,
+            "events": 10,
+            "graph_nodes": 3,
+            "system": "iris_memory",
+            "stage": "ingest",
+            "stage_label": "MEDINDO INGESTÃO",
+            "completed": 1,
+            "total": 11,
+            "determinate": True,
+        }
+    )
+    server = DASHBOARD.DashboardHTTPServer(
+        ("127.0.0.1", 0), DASHBOARD._handler(runtime)
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    connection = http.client.HTTPConnection(
+        "127.0.0.1", server.server_address[1], timeout=2
+    )
+    try:
+        connection.request("GET", "/api/events")
+        response = connection.getresponse()
+        assert response.status == 200
+        assert response.getheader("Content-Type") == "text/event-stream; charset=utf-8"
+        assert response.readline().decode().strip() == "id: 1"
+        data_line = response.readline().decode().strip()
+        assert data_line.startswith("data: ")
+        event = json.loads(data_line.removeprefix("data: "))
+        assert event["kind"] == "snapshot"
+        assert event["seq"] == 1
+        assert event["state"]["progress"]["completed"] == 1
+    finally:
+        connection.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
 def test_run_endpoint_rejects_cross_origin_and_non_json_requests() -> None:
     runtime = RecordingRuntime()
     server = DASHBOARD.DashboardHTTPServer(

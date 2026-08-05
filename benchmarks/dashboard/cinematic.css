@@ -275,6 +275,12 @@ button {
   background: var(--loss);
 }
 
+.connection-dot[data-state="reconciling"] {
+  background: var(--warning);
+  box-shadow: 0 0 7px rgb(255 180 84 / 45%);
+  animation: pulse 900ms ease-in-out infinite;
+}
+
 #run-clock {
   min-width: 55px;
   padding-left: 8px;
@@ -318,6 +324,15 @@ button {
   border-top: 4px solid transparent;
   border-bottom: 4px solid transparent;
   border-left: 6px solid currentColor;
+}
+
+#run-button[aria-busy="true"] i {
+  width: 11px;
+  height: 11px;
+  border: 2px solid rgb(255 255 255 / 38%);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: spin 700ms linear infinite;
 }
 
 button:focus-visible,
@@ -442,7 +457,9 @@ main {
 }
 
 .progress-block {
+  display: grid;
   min-width: 0;
+  align-content: start;
 }
 
 .progress-labels {
@@ -457,27 +474,97 @@ main {
   font-size: 9px;
 }
 
+.stage-line {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  gap: 6px;
+  align-items: center;
+  margin-top: 2px;
+  font-family: var(--mono);
+  line-height: 1.15;
+}
+
+.stage-line span,
+.stage-line strong,
+.stage-line output {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage-line span {
+  color: var(--graphify);
+  font-size: 7px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.stage-line strong {
+  color: var(--text);
+  font-size: 8px;
+  font-weight: 650;
+}
+
+.stage-line output {
+  color: var(--quiet);
+  font-size: 7px;
+}
+
+.stage-track {
+  position: relative;
+  overflow: hidden;
+  height: 4px;
+  margin-top: 3px;
+  border-radius: 2px;
+  background: #202638;
+}
+
+.stage-track i {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--graphify);
+  transform: scaleX(var(--stage-progress, 0));
+  transform-origin: left;
+  transition: transform 320ms var(--ease);
+}
+
+.stage-track[data-state="complete"] i {
+  background: var(--win);
+}
+
+.stage-track[data-state="error"] i {
+  background: var(--loss);
+}
+
+.stage-track[data-state="indeterminate"] i {
+  width: 32%;
+  animation: stage-indeterminate 1.15s var(--ease) infinite;
+  transform: translateX(-115%);
+}
+
 .pulse-track {
   position: relative;
   display: grid;
-  gap: 5px;
-  margin-top: 8px;
+  gap: 4px;
+  margin-top: 3px;
 }
 
 .pulse-track > span {
   display: grid;
   min-width: 0;
-  gap: 4px;
+  gap: 2px;
   color: var(--quiet);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: 7px;
   text-align: center;
 }
 
 .pulse-track i {
   display: block;
   width: 100%;
-  height: 5px;
+  height: 4px;
   border-radius: 2px;
   background: #202638;
 }
@@ -735,6 +822,7 @@ main {
 }
 
 .line-chart {
+  position: relative;
   display: grid;
   min-width: 0;
   min-height: 0;
@@ -787,6 +875,12 @@ main {
   opacity: 1;
 }
 
+.chart-line-provisional {
+  stroke-dasharray: 5 4;
+  opacity: 0.82;
+  animation: reveal-segment 360ms var(--ease) both;
+}
+
 .chart-point {
   fill: var(--plot);
   stroke: var(--system-color);
@@ -798,6 +892,13 @@ main {
 .chart-point.is-target {
   stroke-width: 2.3;
   opacity: 1;
+}
+
+.chart-point-provisional {
+  fill: transparent;
+  stroke-dasharray: 2 2;
+  opacity: 1;
+  animation: reveal-point 240ms ease-out both;
 }
 
 .chart-area {
@@ -858,6 +959,44 @@ main {
 
 .chart-values output {
   color: #cbd1df;
+}
+
+.chart-values span[data-provisional="true"] output::after {
+  margin-left: 3px;
+  color: var(--warning);
+  content: "PROV";
+  font-size: 0.82em;
+  font-weight: 750;
+}
+
+.chart-loading {
+  position: absolute;
+  z-index: 2;
+  top: 7px;
+  right: 7px;
+  display: flex;
+  height: 18px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px;
+  border: 1px solid #343b50;
+  border-radius: 3px;
+  color: #c7cde0;
+  background: rgb(8 12 24 / 88%);
+  font-family: var(--mono);
+  font-size: 7px;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  pointer-events: none;
+}
+
+.chart-loading i {
+  width: 7px;
+  height: 7px;
+  border: 1px solid rgb(199 205 224 / 35%);
+  border-top-color: var(--graphify);
+  border-radius: 50%;
+  animation: spin 700ms linear infinite;
 }
 
 .review-panel {
@@ -1060,6 +1199,32 @@ body[data-panel="review"] .review-panel {
   50% { opacity: 1; }
 }
 
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes stage-indeterminate {
+  0% { transform: translateX(-115%); }
+  55% { transform: translateX(165%); }
+  100% { transform: translateX(315%); }
+}
+
+@keyframes reveal-segment {
+  from {
+    clip-path: inset(0 100% 0 0);
+    opacity: 0.25;
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+    opacity: 0.82;
+  }
+}
+
+@keyframes reveal-point {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 @media (max-width: 1220px) {
   .toolbar {
     grid-template-columns: 190px minmax(490px, 1fr) 300px;
@@ -1106,5 +1271,20 @@ body[data-panel="review"] .review-panel {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+
+  .chart-line-provisional,
+  .chart-point-provisional,
+  .chart-loading i,
+  #run-button[aria-busy="true"] i,
+  .connection-dot[data-state="reconciling"] {
+    animation: none !important;
+    clip-path: none;
+  }
+
+  .stage-track[data-state="indeterminate"] i {
+    width: 32%;
+    animation: none !important;
+    transform: translateX(105%);
   }
 }

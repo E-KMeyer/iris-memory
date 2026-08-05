@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -50,6 +51,49 @@ SYNTHETIC_SEED = 0
 STATISTICAL_BOOTSTRAP_SEED = 20_260_805
 BOOTSTRAP_RESAMPLES = 5_000
 IRIS_REPOSITORY = Path(__file__).resolve().parents[1]
+SEQUENTIAL_FIXTURE_PROFILE = "sequential"
+RANDOMIZED_MIXED_FIXTURE_PROFILE = "randomized_mixed"
+FIXTURE_PROFILES = frozenset(
+    (SEQUENTIAL_FIXTURE_PROFILE, RANDOMIZED_MIXED_FIXTURE_PROFILE)
+)
+FIXTURE_SCHEMA = "iris-synthetic-fixture-v1"
+
+Progress = Callable[[dict[str, Any]], None]
+
+
+def _validate_fixture_options(
+    *, fixture_seed: int, fixture_profile: str, warmups: int = 0
+) -> None:
+    if isinstance(fixture_seed, bool) or not isinstance(fixture_seed, int):
+        raise ValueError("fixture_seed must be an integer")
+    if fixture_profile not in FIXTURE_PROFILES:
+        raise ValueError(
+            f"fixture_profile must be one of {sorted(FIXTURE_PROFILES)}"
+        )
+    if isinstance(warmups, bool) or not isinstance(warmups, int) or warmups < 0:
+        raise ValueError("warmups must be a non-negative integer")
+
+
+def _fixture_subseed(master_seed: int, namespace: str) -> int:
+    """Derive a stable independent random stream from one public master seed."""
+
+    if not namespace:
+        raise ValueError("fixture sub-seed namespace must not be empty")
+    _validate_fixture_options(
+        fixture_seed=master_seed,
+        fixture_profile=RANDOMIZED_MIXED_FIXTURE_PROFILE,
+    )
+    material = json.dumps(
+        {
+            "schema": FIXTURE_SCHEMA,
+            "master_seed": master_seed,
+            "namespace": namespace,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return int.from_bytes(hashlib.sha256(material).digest()[:8], "big")
 
 
 def _percentile(values: list[float], fraction: float) -> float:
@@ -83,11 +127,19 @@ def _timings(values: list[float]) -> dict[str, Any]:
     if not values:
         raise ValueError("at least one timing sample is required")
     interval = _bootstrap_median_ci95(values)
+    median = statistics.median(values)
+    median_absolute_deviation = statistics.median(
+        abs(value - median) for value in values
+    )
+    mean = statistics.fmean(values)
+    coefficient_of_variation = (
+        statistics.pstdev(values) / mean if len(values) > 1 and mean else 0.0
+    )
     return {
         "samples": len(values),
         "sample_count": len(values),
         "observations_ms": list(values),
-        "median_ms": statistics.median(values),
+        "median_ms": median,
         "median_ci95_ms": interval,
         "median_ci95_method": (
             "deterministic_nonparametric_percentile_bootstrap"
@@ -97,6 +149,9 @@ def _timings(values: list[float]) -> dict[str, Any]:
         "median_ci95_resamples": BOOTSTRAP_RESAMPLES if interval is not None else 0,
         "median_ci95_seed": STATISTICAL_BOOTSTRAP_SEED,
         "p95_ms": _percentile(values, 0.95),
+        "p99_ms": _percentile(values, 0.99),
+        "median_absolute_deviation_ms": median_absolute_deviation,
+        "coefficient_of_variation": coefficient_of_variation,
         "min_ms": min(values),
         "max_ms": max(values),
     }
@@ -337,11 +392,18 @@ def _run(
     env: dict[str, str] | None = None,
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
+    process_env = dict(os.environ)
+    if env is not None:
+        process_env.update(env)
+    # Captured CLI output is benchmark evidence.  Force one encoding on every
+    # host so Windows code pages cannot reject or corrupt arrows/Unicode labels.
+    process_env["PYTHONIOENCODING"] = "utf-8"
     return subprocess.run(
         command,
         cwd=cwd,
-        env=env,
+        env=process_env,
         text=True,
+        encoding="utf-8",
         capture_output=True,
         check=check,
         timeout=120,
@@ -568,15 +630,28 @@ def _artifact_provenance(
     graphify_runtime_environment: dict[str, Any],
     graphify_runtime_environment_sha256: str,
     graphify_version: str,
+    fixture_seed: int = SYNTHETIC_SEED,
+    fixture_profile: str = SEQUENTIAL_FIXTURE_PROFILE,
 ) -> dict[str, Any]:
+    _validate_fixture_options(
+        fixture_seed=fixture_seed,
+        fixture_profile=fixture_profile,
+    )
     resolved_graphify = graphify_bin.resolve(strict=True)
     wrapper_sha256 = _sha256_file(resolved_graphify)
+    fixture = {
+        "seed": fixture_seed,
+        "randomness_used": fixture_profile == RANDOMIZED_MIXED_FIXTURE_PROFILE,
+        "generator": (
+            "deterministic SHA-256 sub-seeded mixed synthetic fixtures"
+            if fixture_profile == RANDOMIZED_MIXED_FIXTURE_PROFILE
+            else "deterministic sequential synthetic fixtures"
+        ),
+    }
+    if fixture_profile != SEQUENTIAL_FIXTURE_PROFILE:
+        fixture["profile"] = fixture_profile
     return {
-        "fixture": {
-            "seed": SYNTHETIC_SEED,
-            "randomness_used": False,
-            "generator": "deterministic sequential synthetic fixtures",
-        },
+        "fixture": fixture,
         "statistical_resampling": {
             "seed": STATISTICAL_BOOTSTRAP_SEED,
             "randomness_used": True,
@@ -624,15 +699,43 @@ def _time_command(
     repeats: int,
     cwd: Path | None = None,
     env: dict[str, str] | None = None,
-) -> tuple[dict[str, float | int], str]:
+    warmups: int = 0,
+    progress: Progress | None = None,
+    progress_context: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Run untimed warmups, then emit one synchronous event per timed success."""
+
+    if repeats < 1:
+        raise ValueError("timed command repeats must be at least one")
+    if isinstance(warmups, bool) or not isinstance(warmups, int) or warmups < 0:
+        raise ValueError("warmups must be a non-negative integer")
+    for _ in range(warmups):
+        _run(command, cwd=cwd, env=env)
+
     durations: list[float] = []
     output = ""
-    for _ in range(repeats):
+    for index in range(1, repeats + 1):
         started = time.perf_counter()
         result = _run(command, cwd=cwd, env=env)
-        durations.append((time.perf_counter() - started) * 1_000)
+        elapsed_ms = (time.perf_counter() - started) * 1_000
+        durations.append(elapsed_ms)
         output = result.stdout
-    return _timings(durations), output
+        if progress is not None:
+            progress(
+                {
+                    **(progress_context or {}),
+                    "kind": "timing_observation",
+                    "stage": "query",
+                    "completed": index,
+                    "total": repeats,
+                    "warmups": warmups,
+                    "duration_ms": elapsed_ms,
+                    "elapsed_seconds": elapsed_ms / 1_000,
+                }
+            )
+    timing = _timings(durations)
+    timing["warmup_runs"] = warmups
+    return timing, output
 
 
 def _iris_command(store: Path, *args: str) -> list[str]:
@@ -646,7 +749,17 @@ def _iris_command(store: Path, *args: str) -> list[str]:
     ]
 
 
-def _make_graph(path: Path, node_count: int) -> None:
+def _make_graph(
+    path: Path,
+    node_count: int,
+    *,
+    fixture_seed: int = SYNTHETIC_SEED,
+    fixture_profile: str = SEQUENTIAL_FIXTURE_PROFILE,
+) -> None:
+    _validate_fixture_options(
+        fixture_seed=fixture_seed,
+        fixture_profile=fixture_profile,
+    )
     nodes: list[dict[str, str]] = []
     for index in range(node_count):
         label = f"Component {index:06d}"
@@ -656,6 +769,22 @@ def _make_graph(path: Path, node_count: int) -> None:
             label = "Bridge Relay"
         elif index == node_count - 1:
             label = "Target Widget"
+        elif fixture_profile == RANDOMIZED_MIXED_FIXTURE_PROFILE:
+            generator = random.Random(
+                _fixture_subseed(fixture_seed, f"graph.node.{index}")
+            )
+            category = index % 4
+            if category == 0:
+                label = f"Componente São Paulo {generator.randrange(10_000):04d}"
+            elif category == 1:
+                label = f"Shared Worker {index // 8:05d}"
+            elif category == 2:
+                label = (
+                    f"Long Tail Adapter {generator.randrange(1_000_000):06d} "
+                    f"{'segment-' * (2 + generator.randrange(5))}"
+                ).rstrip("-")
+            else:
+                label = f"Component {generator.randrange(node_count * 4 + 1):06d}"
         nodes.append(
             {
                 "id": f"node_{index:06d}",
@@ -666,16 +795,58 @@ def _make_graph(path: Path, node_count: int) -> None:
                 "confidence": "EXTRACTED",
             }
         )
+    if fixture_profile == SEQUENTIAL_FIXTURE_PROFILE:
+        edge_pairs = [(index, index + 1) for index in range(node_count - 1)]
+    else:
+        background_count = max(0, node_count - 3)
+        generator = random.Random(
+            _fixture_subseed(fixture_seed, "graph.topology")
+        )
+        order = list(range(background_count))
+        generator.shuffle(order)
+        background_pairs: list[tuple[int, int]] = []
+        seen_pairs: set[tuple[int, int]] = set()
+        for position in range(1, len(order)):
+            left = order[position]
+            right = order[generator.randrange(position)]
+            pair = tuple(sorted((left, right)))
+            seen_pairs.add(pair)
+            background_pairs.append((left, right))
+        # Sample extra edges directly instead of materializing every possible
+        # pair.  The latter is quadratic and would exhaust memory at the stress
+        # profile's 25k nodes before the benchmark measured anything.
+        maximum_pairs = background_count * (background_count - 1) // 2
+        target_background_edges = min(
+            maximum_pairs,
+            len(background_pairs) + max(1, background_count // 2),
+        )
+        while len(background_pairs) < target_background_edges:
+            left = generator.randrange(background_count)
+            right = generator.randrange(background_count - 1)
+            if right >= left:
+                right += 1
+            pair = tuple(sorted((left, right)))
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
+            if generator.randrange(2):
+                left, right = right, left
+            background_pairs.append((left, right))
+        edge_pairs = [
+            *background_pairs,
+            (node_count - 3, node_count - 2),
+            (node_count - 2, node_count - 1),
+        ]
     links = [
         {
-            "source": f"node_{index:06d}",
-            "target": f"node_{index + 1:06d}",
+            "source": f"node_{source:06d}",
+            "target": f"node_{target:06d}",
             "relation": "calls",
             "confidence": "EXTRACTED",
-            "source_file": f"synthetic/component_{index:06d}.py",
+            "source_file": f"synthetic/component_{source:06d}.py",
             "source_location": "L1",
         }
-        for index in range(node_count - 1)
+        for source, target in edge_pairs
     ]
     path.write_text(
         json.dumps(
@@ -694,7 +865,114 @@ def _make_graph(path: Path, node_count: int) -> None:
     )
 
 
-def _iris_drafts(event_count: int) -> list[EventDraft]:
+def _randomized_mixed_drafts(
+    event_count: int, *, fixture_seed: int
+) -> list[EventDraft]:
+    if event_count < 4:
+        raise ValueError("event_count must be at least four")
+    category_names = (
+        "unicode_observation",
+        "scope_observation",
+        "long_observation",
+        "duplicate_observation",
+        "near_duplicate_observation",
+        "artifact_observation",
+    )
+    projects = ("alpha", "beta", "gamma")
+    drafts: list[EventDraft] = []
+    for index in range(event_count - 4):
+        generator = random.Random(
+            _fixture_subseed(fixture_seed, f"event.record.{index}")
+        )
+        category = index % len(category_names)
+        prefix = "Synthetic operational observation"
+        if category == 0:
+            content = (
+                f"{prefix} ação café São Paulo №{generator.randrange(100_000):05d}"
+            )
+        elif category == 1:
+            content = (
+                f"{prefix} scoped tenant-{index % 7} shard-{generator.randrange(32):02d}"
+            )
+        elif category == 2:
+            # Keep the complete OptMem line below its frozen 280-byte entry
+            # limit while still varying payload size materially.
+            target_length = 24 + generator.randrange(88)
+            payload = ("dados-ç-" * ((target_length // 8) + 1))[:target_length]
+            content = f"{prefix} variable-size {payload}"
+        elif category == 3:
+            content = f"{prefix} duplicate-group-{index // 12:05d}"
+        elif category == 4:
+            variant = ("CACHE", "cache", "cache.", "caché")[generator.randrange(4)]
+            content = f"{prefix} near-duplicate {variant} key-{index // 12:05d}"
+        else:
+            digest = hashlib.sha256(
+                f"{fixture_seed}:{index}".encode()
+            ).hexdigest()[:24]
+            content = (
+                f"{prefix} artifact sha256={digest} "
+                f"path=src/módulo_{generator.randrange(64):02d}.py"
+            )
+        drafts.append(
+            EventDraft(
+                content,
+                project=projects[index % len(projects)],
+                kind=category_names[category],
+                source_uri=f"synthetic://mixed/{index:06d}",
+                observed_at="2026-01-01",
+            )
+        )
+    order_generator = random.Random(
+        _fixture_subseed(fixture_seed, "events.order")
+    )
+    order_generator.shuffle(drafts)
+    drafts.extend(
+        (
+            EventDraft(
+                "Project Atlas storage state remote archive",
+                project="alpha",
+                kind="fact_evidence",
+                observed_at="2026-01-02",
+                valid_from="2026-01-01",
+                valid_to="2026-08-05",
+            ),
+            EventDraft(
+                SCOPE_MARKER,
+                project="beta",
+                kind="scope_probe",
+                observed_at="2026-01-03",
+            ),
+            EventDraft(
+                "Project Atlas storage state local ledger",
+                project="alpha",
+                kind="fact_evidence",
+                observed_at="2026-08-05",
+                valid_from="2026-08-05",
+            ),
+            EventDraft(
+                f"Exact retrieval marker {EXACT_MARKER}",
+                project="alpha",
+                kind="exact_probe",
+                source_uri="synthetic://exact-marker",
+                observed_at="2026-08-05",
+            ),
+        )
+    )
+    return drafts
+
+
+def _iris_drafts(
+    event_count: int,
+    *,
+    fixture_seed: int = SYNTHETIC_SEED,
+    fixture_profile: str = SEQUENTIAL_FIXTURE_PROFILE,
+) -> list[EventDraft]:
+    _validate_fixture_options(
+        fixture_seed=fixture_seed,
+        fixture_profile=fixture_profile,
+    )
+    if fixture_profile == RANDOMIZED_MIXED_FIXTURE_PROFILE:
+        return _randomized_mixed_drafts(event_count, fixture_seed=fixture_seed)
     drafts = [
         EventDraft(
             f"Synthetic operational observation {index:06d}",
@@ -740,12 +1018,100 @@ def _iris_drafts(event_count: int) -> list[EventDraft]:
     return drafts
 
 
+def _fixture_manifest(
+    event_count: int,
+    fixture_seed: int = SYNTHETIC_SEED,
+    fixture_profile: str = SEQUENTIAL_FIXTURE_PROFILE,
+) -> dict[str, Any]:
+    """Describe and hash the logical event workload shared by Iris and OptMem."""
+
+    drafts = _iris_drafts(
+        event_count,
+        fixture_seed=fixture_seed,
+        fixture_profile=fixture_profile,
+    )
+    semantic_records = [
+        {
+            "content": draft.content,
+            "project": draft.project,
+            "kind": draft.kind,
+            "observed_at": draft.observed_at,
+            "valid_from": draft.valid_from,
+            "valid_to": draft.valid_to,
+        }
+        for draft in drafts
+    ]
+    canonical = json.dumps(
+        semantic_records,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode()
+    contents = [draft.content for draft in drafts]
+    encoded_lengths = [len(content.encode()) for content in contents]
+    return {
+        "schema": FIXTURE_SCHEMA,
+        "seed": fixture_seed,
+        "profile": fixture_profile,
+        "semantic_sha256": hashlib.sha256(canonical).hexdigest(),
+        "semantic_fields": [
+            "content",
+            "project",
+            "kind",
+            "observed_at",
+            "valid_from",
+            "valid_to",
+        ],
+        "dimensions": {
+            "events": len(drafts),
+            "projects": sorted({draft.project for draft in drafts}),
+            "kinds": sorted({draft.kind for draft in drafts}),
+            "unique_texts": len(set(contents)),
+            "duplicate_records": len(contents) - len(set(contents)),
+            "unicode_records": sum(not content.isascii() for content in contents),
+            "text_bytes_min": min(encoded_lengths, default=0),
+            "text_bytes_max": max(encoded_lengths, default=0),
+            "text_bytes_total": sum(encoded_lengths),
+        },
+    }
+
+
+def _graph_fixture_manifest(
+    graph_path: Path,
+    *,
+    fixture_seed: int,
+    fixture_profile: str,
+) -> dict[str, Any]:
+    graph = json.loads(graph_path.read_text(encoding="utf-8"))
+    return {
+        "schema": FIXTURE_SCHEMA,
+        "seed": fixture_seed,
+        "profile": fixture_profile,
+        "graph_sha256": _sha256_file(graph_path),
+        "dimensions": {
+            "graph_nodes": len(graph.get("nodes", ())),
+            "graph_edges": len(graph.get("links", ())),
+        },
+    }
+
+
 def _populate_iris(
-    root: Path, event_count: int
+    root: Path,
+    event_count: int,
+    *,
+    fixture_seed: int = SYNTHETIC_SEED,
+    fixture_profile: str = SEQUENTIAL_FIXTURE_PROFILE,
 ) -> tuple[MemoryStore, str, float, dict[str, Any]]:
     store = MemoryStore.create(root)
     started = time.perf_counter()
-    events = store.append_events(_iris_drafts(event_count))
+    events = store.append_events(
+        _iris_drafts(
+            event_count,
+            fixture_seed=fixture_seed,
+            fixture_profile=fixture_profile,
+        )
+    )
     ingest_seconds = time.perf_counter() - started
 
     # Storage in the event-ingestion lane must not include the temporal facts
@@ -773,19 +1139,59 @@ def _populate_iris(
     return store, events[-1].id, ingest_seconds, event_only
 
 
-def _write_optmem_import(path: Path, event_count: int) -> None:
-    rows = [
-        f"2026-01-01 Synthetic operational observation {index:06d}"
-        for index in range(event_count - 4)
-    ]
-    rows.extend(
-        [
-            "2026-01-02 scope=alpha storage_state remote_archive valid_from=2026-01-01",
-            f"2026-01-03 scope=beta {SCOPE_MARKER}",
-            "2026-08-05 scope=alpha storage_state local_ledger valid_from=2026-08-05",
-            f"2026-08-05 scope=alpha exact_marker {EXACT_MARKER}",
-        ]
+def _write_optmem_import(
+    path: Path,
+    event_count: int,
+    *,
+    fixture_seed: int = SYNTHETIC_SEED,
+    fixture_profile: str = SEQUENTIAL_FIXTURE_PROFILE,
+) -> None:
+    _validate_fixture_options(
+        fixture_seed=fixture_seed,
+        fixture_profile=fixture_profile,
     )
+    if fixture_profile == SEQUENTIAL_FIXTURE_PROFILE:
+        rows = [
+            f"2026-01-01 Synthetic operational observation {index:06d}"
+            for index in range(event_count - 4)
+        ]
+        rows.extend(
+            [
+                "2026-01-02 scope=alpha storage_state remote_archive "
+                "valid_from=2026-01-01",
+                f"2026-01-03 scope=beta {SCOPE_MARKER}",
+                "2026-08-05 scope=alpha storage_state local_ledger "
+                "valid_from=2026-08-05",
+                f"2026-08-05 scope=alpha exact_marker {EXACT_MARKER}",
+            ]
+        )
+    else:
+        rows = []
+        for draft in _iris_drafts(
+            event_count,
+            fixture_seed=fixture_seed,
+            fixture_profile=fixture_profile,
+        ):
+            fields = [
+                draft.observed_at or "2026-01-01",
+                f"scope={draft.project}",
+                f"kind={draft.kind}",
+            ]
+            if draft.kind == "fact_evidence":
+                state = (
+                    "remote_archive"
+                    if "remote archive" in draft.content
+                    else "local_ledger"
+                )
+                fields.extend(("storage_state", state))
+                if draft.valid_from:
+                    fields.append(f"valid_from={draft.valid_from}")
+                if draft.valid_to:
+                    fields.append(f"valid_to={draft.valid_to}")
+            elif draft.kind == "exact_probe":
+                fields.append("exact_marker")
+            fields.append(f"text={draft.content}")
+            rows.append(" ".join(fields))
     path.write_text("\n".join(rows) + "\n", encoding="utf-8")
 
 
@@ -835,10 +1241,22 @@ def _validate_optmem_repo(repo: Path) -> Path:
     return _optmem_checkout(repo)["memo"]
 
 
-def _measure_iris_ingest(root: Path, event_count: int) -> float:
+def _measure_iris_ingest(
+    root: Path,
+    event_count: int,
+    *,
+    fixture_seed: int = SYNTHETIC_SEED,
+    fixture_profile: str = SEQUENTIAL_FIXTURE_PROFILE,
+) -> float:
     store = MemoryStore.create(root)
     started = time.perf_counter()
-    events = store.append_events(_iris_drafts(event_count))
+    events = store.append_events(
+        _iris_drafts(
+            event_count,
+            fixture_seed=fixture_seed,
+            fixture_profile=fixture_profile,
+        )
+    )
     elapsed = time.perf_counter() - started
     persisted = store.stats()["events"]
     if len(events) != event_count or persisted != event_count:
@@ -849,12 +1267,23 @@ def _measure_iris_ingest(root: Path, event_count: int) -> float:
 
 
 def _measure_optmem_ingest(
-    repo: Path, memo: Path, root: Path, event_count: int
+    repo: Path,
+    memo: Path,
+    root: Path,
+    event_count: int,
+    *,
+    fixture_seed: int = SYNTHETIC_SEED,
+    fixture_profile: str = SEQUENTIAL_FIXTURE_PROFILE,
 ) -> float:
     root.mkdir(parents=True, exist_ok=True)
     memory_root = root / "memory"
     source = root / "import.txt"
-    _write_optmem_import(source, event_count)
+    _write_optmem_import(
+        source,
+        event_count,
+        fixture_seed=fixture_seed,
+        fixture_profile=fixture_profile,
+    )
     env = dict(os.environ, MEMORY_DIR=str(memory_root))
     command = [sys.executable, "-I", str(memo)]
     _run([*command, "init"], cwd=repo, env=env)
@@ -875,22 +1304,69 @@ def _measure_ingest_trials(
     event_count: int,
     repeats: int,
     optmem_repo: Path,
+    fixture_seed: int = SYNTHETIC_SEED,
+    fixture_profile: str = SEQUENTIAL_FIXTURE_PROFILE,
+    warmups: int = 0,
+    progress: Progress | None = None,
 ) -> tuple[dict[str, list[float]], list[tuple[str, str]]]:
-    """Measure fresh stores in alternating order to balance order/cache bias."""
+    """Measure fresh stores, clean each trial, then emit its timed observation."""
 
+    _validate_fixture_options(
+        fixture_seed=fixture_seed,
+        fixture_profile=fixture_profile,
+        warmups=warmups,
+    )
     memo = _validate_optmem_repo(optmem_repo)
+    root.mkdir(parents=True, exist_ok=True)
     orders = _alternating_ingest_orders(repeats)
     samples: dict[str, list[float]] = {"iris_memory": [], "optmem": []}
-    for trial, order in enumerate(orders):
-        for system in order:
-            trial_root = root / f"trial-{trial:03d}-{system}"
+
+    def measure(system: str, *, prefix: str) -> float:
+        with tempfile.TemporaryDirectory(prefix=prefix, dir=root) as temporary:
+            trial_root = Path(temporary)
             if system == "iris_memory":
-                elapsed = _measure_iris_ingest(trial_root, event_count)
-            else:
-                elapsed = _measure_optmem_ingest(
-                    optmem_repo, memo, trial_root, event_count
+                return _measure_iris_ingest(
+                    trial_root,
+                    event_count,
+                    fixture_seed=fixture_seed,
+                    fixture_profile=fixture_profile,
                 )
+            return _measure_optmem_ingest(
+                optmem_repo,
+                memo,
+                trial_root,
+                event_count,
+                fixture_seed=fixture_seed,
+                fixture_profile=fixture_profile,
+            )
+
+    warmup_orders = _alternating_ingest_orders(warmups) if warmups else []
+    for warmup, order in enumerate(warmup_orders, start=1):
+        for system in order:
+            measure(system, prefix=f"warmup-{warmup:03d}-{system}-")
+
+    for trial, order in enumerate(orders, start=1):
+        for order_position, system in enumerate(order, start=1):
+            elapsed = measure(system, prefix=f"trial-{trial:03d}-{system}-")
             samples[system].append(elapsed)
+            if progress is not None:
+                progress(
+                    {
+                        "kind": "ingest_observation",
+                        "stage": "ingest",
+                        "system": system,
+                        "task": "durable_ingest",
+                        "completed": trial,
+                        "total": repeats,
+                        "order_position": order_position,
+                        "warmups": warmups,
+                        "duration_ms": elapsed * 1_000,
+                        "elapsed_seconds": elapsed,
+                        "items": event_count,
+                        "fixture_seed": fixture_seed,
+                        "fixture_profile": fixture_profile,
+                    }
+                )
     return samples, orders
 
 
@@ -957,13 +1433,26 @@ def _iris_results(
     event_count: int,
     repeats: int,
     ingest_seconds_samples: list[float] | None = None,
+    fixture_seed: int = SYNTHETIC_SEED,
+    fixture_profile: str = SEQUENTIAL_FIXTURE_PROFILE,
+    warmups: int = 0,
+    progress: Progress | None = None,
 ) -> dict[str, Any]:
+    _validate_fixture_options(
+        fixture_seed=fixture_seed,
+        fixture_profile=fixture_profile,
+        warmups=warmups,
+    )
     store, exact_event_id, ingest_seconds, event_only = _populate_iris(
-        root, event_count
+        root,
+        event_count,
+        fixture_seed=fixture_seed,
+        fixture_profile=fixture_profile,
     )
     ingest_timing = _ingest_timings(
         ingest_seconds_samples or [ingest_seconds], event_count
     )
+    ingest_timing["warmup_runs"] = warmups
 
     graph_started = time.perf_counter()
     graph_report = import_graphify(store, graph_path, project="code")
@@ -976,6 +1465,14 @@ def _iris_results(
     exact_timing, exact_output = _time_command(
         _iris_command(root, "search", EXACT_MARKER, "--project", "alpha", "--json"),
         repeats=repeats,
+        warmups=warmups,
+        progress=progress,
+        progress_context={
+            "system": "iris_memory",
+            "task": "exact_retrieval",
+            "fixture_seed": fixture_seed,
+            "fixture_profile": fixture_profile,
+        },
     )
     exact_hits = json.loads(exact_output)
 
@@ -992,6 +1489,14 @@ def _iris_results(
             "2",
         ),
         repeats=repeats,
+        warmups=warmups,
+        progress=progress,
+        progress_context={
+            "system": "iris_memory",
+            "task": "structural_two_hop",
+            "fixture_seed": fixture_seed,
+            "fixture_profile": fixture_profile,
+        },
     )
 
     historical = json.loads(
@@ -1052,6 +1557,10 @@ def _iris_results(
 
     return {
         "version": __version__,
+        "fixture": {
+            **_fixture_manifest(event_count, fixture_seed, fixture_profile),
+            "graph_sha256": _sha256_file(graph_path),
+        },
         "event_ingest": {
             "items": event_count,
             "persisted_items": event_only["events"],
@@ -1145,14 +1654,28 @@ def _optmem_results(
     event_count: int,
     repeats: int,
     ingest_seconds_samples: list[float] | None = None,
+    fixture_seed: int = SYNTHETIC_SEED,
+    fixture_profile: str = SEQUENTIAL_FIXTURE_PROFILE,
+    warmups: int = 0,
+    progress: Progress | None = None,
 ) -> dict[str, Any]:
+    _validate_fixture_options(
+        fixture_seed=fixture_seed,
+        fixture_profile=fixture_profile,
+        warmups=warmups,
+    )
     root.mkdir(parents=True, exist_ok=True)
     identity = _optmem_checkout(repo)
     memo = identity["memo"]
 
     memory_root = root / "memory"
     source = root / "import.txt"
-    _write_optmem_import(source, event_count)
+    _write_optmem_import(
+        source,
+        event_count,
+        fixture_seed=fixture_seed,
+        fixture_profile=fixture_profile,
+    )
     env = dict(os.environ, MEMORY_DIR=str(memory_root))
     command = [sys.executable, "-I", str(memo)]
     _run([*command, "init"], cwd=repo, env=env)
@@ -1168,6 +1691,7 @@ def _optmem_results(
     ingest_timing = _ingest_timings(
         ingest_seconds_samples or [ingest_seconds], event_count
     )
+    ingest_timing["warmup_runs"] = warmups
 
     wake = _run([*command, "wake"], cwd=repo, env=env, check=False)
     exact_timing, exact_output = _time_command(
@@ -1175,6 +1699,14 @@ def _optmem_results(
         repeats=repeats,
         cwd=repo,
         env=env,
+        warmups=warmups,
+        progress=progress,
+        progress_context={
+            "system": "optmem",
+            "task": "exact_retrieval",
+            "fixture_seed": fixture_seed,
+            "fixture_profile": fixture_profile,
+        },
     )
     temporal_output = _run(
         [*command, "recall", "storage_state"], cwd=repo, env=env
@@ -1196,6 +1728,7 @@ def _optmem_results(
 
     return {
         "commit": identity["commit"],
+        "fixture": _fixture_manifest(event_count, fixture_seed, fixture_profile),
         "tree_hash": identity["tree_hash"],
         "tracked_dirty": identity["tracked_dirty"],
         "memo_sha256": identity["memo_sha256"],
@@ -1270,7 +1803,16 @@ def _graphify_results(
     graph_path: Path,
     *,
     repeats: int,
+    fixture_seed: int = SYNTHETIC_SEED,
+    fixture_profile: str = SEQUENTIAL_FIXTURE_PROFILE,
+    warmups: int = 0,
+    progress: Progress | None = None,
 ) -> dict[str, Any]:
+    _validate_fixture_options(
+        fixture_seed=fixture_seed,
+        fixture_profile=fixture_profile,
+        warmups=warmups,
+    )
     if not executable.is_file():
         raise ValueError(f"Graphify executable not found: {executable}")
     identity = _graphify_checkout(executable)
@@ -1296,6 +1838,14 @@ def _graphify_results(
             str(CONTEXT_BUDGET),
         ],
         repeats=repeats,
+        warmups=warmups,
+        progress=progress,
+        progress_context={
+            "system": "graphify",
+            "task": "structural_two_hop",
+            "fixture_seed": fixture_seed,
+            "fixture_profile": fixture_profile,
+        },
     )
     graph_document = json.loads(graph_path.read_text(encoding="utf-8"))
     node_count = len(graph_document["nodes"])
@@ -1308,6 +1858,11 @@ def _graphify_results(
     )
     return {
         "commit": identity["commit"],
+        "fixture": _graph_fixture_manifest(
+            graph_path,
+            fixture_seed=fixture_seed,
+            fixture_profile=fixture_profile,
+        ),
         "tree_hash": identity["tree_hash"],
         "dirty": identity["dirty"],
         "runtime_package_sha256": identity["runtime_package_sha256"],
@@ -1363,18 +1918,39 @@ def run(
     repeats: int,
     optmem_repo: Path,
     graphify_bin: Path,
+    fixture_seed: int = SYNTHETIC_SEED,
+    fixture_profile: str = SEQUENTIAL_FIXTURE_PROFILE,
+    warmups: int = 0,
+    progress: Progress | None = None,
 ) -> dict[str, Any]:
+    _validate_fixture_options(
+        fixture_seed=fixture_seed,
+        fixture_profile=fixture_profile,
+        warmups=warmups,
+    )
     measurement_protocol = _measurement_protocol(repeats)
     with tempfile.TemporaryDirectory(prefix="iris-comparison-") as temporary:
         root = Path(temporary)
         graph_path = root / "synthetic-graph.json"
-        _make_graph(graph_path, graph_nodes)
+        _make_graph(
+            graph_path,
+            graph_nodes,
+            fixture_seed=fixture_seed,
+            fixture_profile=fixture_profile,
+        )
+        graph_edge_count = len(
+            json.loads(graph_path.read_text(encoding="utf-8"))["links"]
+        )
         ingest_repeats = max(3, repeats)
         ingest_samples, ingest_orders = _measure_ingest_trials(
             root / "ingest-trials",
             event_count=event_count,
             repeats=ingest_repeats,
             optmem_repo=optmem_repo,
+            fixture_seed=fixture_seed,
+            fixture_profile=fixture_profile,
+            warmups=warmups,
+            progress=progress,
         )
         iris = _iris_results(
             root / "iris",
@@ -1382,6 +1958,10 @@ def run(
             event_count=event_count,
             repeats=repeats,
             ingest_seconds_samples=ingest_samples["iris_memory"],
+            fixture_seed=fixture_seed,
+            fixture_profile=fixture_profile,
+            warmups=warmups,
+            progress=progress,
         )
         optmem = _optmem_results(
             optmem_repo,
@@ -1389,8 +1969,20 @@ def run(
             event_count=event_count,
             repeats=repeats,
             ingest_seconds_samples=ingest_samples["optmem"],
+            fixture_seed=fixture_seed,
+            fixture_profile=fixture_profile,
+            warmups=warmups,
+            progress=progress,
         )
-        graphify = _graphify_results(graphify_bin, graph_path, repeats=repeats)
+        graphify = _graphify_results(
+            graphify_bin,
+            graph_path,
+            repeats=repeats,
+            fixture_seed=fixture_seed,
+            fixture_profile=fixture_profile,
+            warmups=warmups,
+            progress=progress,
+        )
 
     functional = {
         "iris_memory": {
@@ -1481,6 +2073,8 @@ def run(
             "runtime_environment_sha256"
         ],
         graphify_version=graphify["version"],
+        fixture_seed=fixture_seed,
+        fixture_profile=fixture_profile,
     )
     decision_eligibility = _decision_eligibility(measurement_protocol, provenance)
     decision_grade = decision_eligibility["eligible"]
@@ -1518,9 +2112,13 @@ def run(
         "schema": COMPARISON_SCHEMA,
         "methodology": {
             "synthetic_seed": SYNTHETIC_SEED,
+            "fixture_seed": fixture_seed,
+            "fixture_profile": fixture_profile,
+            "query_warmups": warmups,
+            "ingest_warmups_per_system": warmups,
             "event_count": event_count,
             "graph_nodes": graph_nodes,
-            "graph_edges": graph_nodes - 1,
+            "graph_edges": graph_edge_count,
             "query_repeats": repeats,
             "ingest_repeats": ingest_repeats,
             "measurement_protocol": measurement_protocol,
@@ -1538,7 +2136,11 @@ def run(
             "ingest_boundary": (
                 "Iris public in-process batch API; OptMem official fresh CLI process"
             ),
-            "data": "deterministic synthetic fixtures only",
+            "data": (
+                "deterministic SHA-256 sub-seeded mixed synthetic fixtures only"
+                if fixture_profile == RANDOMIZED_MIXED_FIXTURE_PROFILE
+                else "deterministic synthetic fixtures only"
+            ),
             "model_calls": 0,
             "limitations": [
                 "Both ingestion paths issue one durable acknowledgement per bulk "
@@ -1708,12 +2310,27 @@ def main() -> int:
     parser.add_argument("--events", type=int, default=10_000)
     parser.add_argument("--graph-nodes", type=int, default=10_000)
     parser.add_argument("--repeats", type=int, default=15)
+    parser.add_argument("--warmups", type=int, default=0)
+    parser.add_argument("--fixture-seed", type=int, default=SYNTHETIC_SEED)
+    parser.add_argument(
+        "--fixture-profile",
+        choices=sorted(FIXTURE_PROFILES),
+        default=SEQUENTIAL_FIXTURE_PROFILE,
+    )
     parser.add_argument("--optmem-repo", type=Path, required=True)
     parser.add_argument("--graphify-bin", type=Path, required=True)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
-    if args.events < 10 or args.graph_nodes < 3 or args.repeats < 1:
-        parser.error("--events >= 10, --graph-nodes >= 3 and --repeats >= 1 are required")
+    if (
+        args.events < 10
+        or args.graph_nodes < 3
+        or args.repeats < 1
+        or args.warmups < 0
+    ):
+        parser.error(
+            "--events >= 10, --graph-nodes >= 3, --repeats >= 1 and "
+            "--warmups >= 0 are required"
+        )
 
     result = run(
         event_count=args.events,
@@ -1721,6 +2338,9 @@ def main() -> int:
         repeats=args.repeats,
         optmem_repo=args.optmem_repo.resolve(),
         graphify_bin=args.graphify_bin.resolve(),
+        fixture_seed=args.fixture_seed,
+        fixture_profile=args.fixture_profile,
+        warmups=args.warmups,
     )
     rendered = json.dumps(result, ensure_ascii=False, indent=2)
     if args.out:

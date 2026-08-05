@@ -12,6 +12,8 @@ BENCHMARK = runpy.run_path(
     str(Path(__file__).parents[1] / "benchmarks" / "compare_baselines.py")
 )
 _make_graph = BENCHMARK["_make_graph"]
+_fixture_manifest = BENCHMARK["_fixture_manifest"]
+_fixture_subseed = BENCHMARK["_fixture_subseed"]
 _percentile = BENCHMARK["_percentile"]
 _bootstrap_median_ci95 = BENCHMARK["_bootstrap_median_ci95"]
 _estimated_context_tokens = BENCHMARK["_estimated_context_tokens"]
@@ -19,6 +21,7 @@ _public_raw_artifact = BENCHMARK["_public_raw_artifact"]
 _bounded_context_qualifies = BENCHMARK["_bounded_context_qualifies"]
 _gate_qualification = BENCHMARK["_gate_qualification"]
 _alternating_ingest_orders = BENCHMARK["_alternating_ingest_orders"]
+_measure_ingest_trials = BENCHMARK["_measure_ingest_trials"]
 _ingest_timings = BENCHMARK["_ingest_timings"]
 _ingest_qualifies = BENCHMARK["_ingest_qualifies"]
 _measurement_protocol = BENCHMARK["_measurement_protocol"]
@@ -34,6 +37,9 @@ _within_budget = BENCHMARK["_within_budget"]
 _artifact_provenance = BENCHMARK["_artifact_provenance"]
 _git_provenance = BENCHMARK["_git_provenance"]
 _sha256_file = BENCHMARK["_sha256_file"]
+_run = BENCHMARK["_run"]
+_time_command = BENCHMARK["_time_command"]
+_write_optmem_import = BENCHMARK["_write_optmem_import"]
 _qualified_systems = BENCHMARK["_qualified_systems"]
 _resource_winner = BENCHMARK["_resource_winner"]
 _legacy_exact_lane = BENCHMARK["_legacy_exact_lane"]
@@ -46,6 +52,10 @@ OPTMEM_LOG_RECORD_BYTES = BENCHMARK["OPTMEM_LOG_RECORD_BYTES"]
 SYNTHETIC_SEED = BENCHMARK["SYNTHETIC_SEED"]
 STATISTICAL_BOOTSTRAP_SEED = BENCHMARK["STATISTICAL_BOOTSTRAP_SEED"]
 BOOTSTRAP_RESAMPLES = BENCHMARK["BOOTSTRAP_RESAMPLES"]
+SEQUENTIAL_FIXTURE_PROFILE = BENCHMARK["SEQUENTIAL_FIXTURE_PROFILE"]
+RANDOMIZED_MIXED_FIXTURE_PROFILE = BENCHMARK[
+    "RANDOMIZED_MIXED_FIXTURE_PROFILE"
+]
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -73,6 +83,180 @@ def test_comparison_fixture_matches_graphify_undirected_contract(tmp_path):
         "Bridge Relay",
         "Target Widget",
     ]
+
+
+def test_sequential_fixture_defaults_remain_byte_stable(tmp_path):
+    default_graph = tmp_path / "default-graph.json"
+    explicit_graph = tmp_path / "explicit-graph.json"
+    default_import = tmp_path / "default-import.txt"
+    explicit_import = tmp_path / "explicit-import.txt"
+
+    _make_graph(default_graph, 32)
+    _make_graph(
+        explicit_graph,
+        32,
+        fixture_seed=SYNTHETIC_SEED,
+        fixture_profile=SEQUENTIAL_FIXTURE_PROFILE,
+    )
+    _write_optmem_import(default_import, 32)
+    _write_optmem_import(
+        explicit_import,
+        32,
+        fixture_seed=SYNTHETIC_SEED,
+        fixture_profile=SEQUENTIAL_FIXTURE_PROFILE,
+    )
+
+    assert default_graph.read_bytes() == explicit_graph.read_bytes()
+    assert default_import.read_bytes() == explicit_import.read_bytes()
+    assert _fixture_manifest(32) == _fixture_manifest(
+        32, SYNTHETIC_SEED, SEQUENTIAL_FIXTURE_PROFILE
+    )
+
+
+def test_randomized_mixed_fixture_is_reproducible_and_seed_sensitive(tmp_path):
+    same_a = tmp_path / "same-a.json"
+    same_b = tmp_path / "same-b.json"
+    different = tmp_path / "different.json"
+    import_a = tmp_path / "same-a.txt"
+    import_b = tmp_path / "same-b.txt"
+    import_different = tmp_path / "different.txt"
+
+    for path, seed in ((same_a, 17), (same_b, 17), (different, 18)):
+        _make_graph(
+            path,
+            48,
+            fixture_seed=seed,
+            fixture_profile=RANDOMIZED_MIXED_FIXTURE_PROFILE,
+        )
+    for path, seed in ((import_a, 17), (import_b, 17), (import_different, 18)):
+        _write_optmem_import(
+            path,
+            64,
+            fixture_seed=seed,
+            fixture_profile=RANDOMIZED_MIXED_FIXTURE_PROFILE,
+        )
+
+    assert same_a.read_bytes() == same_b.read_bytes()
+    assert same_a.read_bytes() != different.read_bytes()
+    assert import_a.read_bytes() == import_b.read_bytes()
+    assert import_a.read_bytes() != import_different.read_bytes()
+    assert _fixture_manifest(
+        64, 17, RANDOMIZED_MIXED_FIXTURE_PROFILE
+    ) == _fixture_manifest(64, 17, RANDOMIZED_MIXED_FIXTURE_PROFILE)
+    assert _fixture_manifest(64, 17, RANDOMIZED_MIXED_FIXTURE_PROFILE)[
+        "semantic_sha256"
+    ] != _fixture_manifest(64, 18, RANDOMIZED_MIXED_FIXTURE_PROFILE)[
+        "semantic_sha256"
+    ]
+    assert _fixture_subseed(17, "events.order") == 1_303_284_840_653_738_382
+    assert _fixture_subseed(17, "events.order") != _fixture_subseed(
+        17, "graph.topology"
+    )
+
+
+def test_randomized_mixed_manifest_proves_workload_diversity():
+    manifest = _fixture_manifest(64, 23, RANDOMIZED_MIXED_FIXTURE_PROFILE)
+    dimensions = manifest["dimensions"]
+
+    assert manifest["profile"] == RANDOMIZED_MIXED_FIXTURE_PROFILE
+    assert dimensions["events"] == 64
+    assert dimensions["projects"] == ["alpha", "beta", "gamma"]
+    assert dimensions["duplicate_records"] > 0
+    assert dimensions["unicode_records"] > 0
+    assert dimensions["text_bytes_max"] > dimensions["text_bytes_min"]
+    assert {
+        "unicode_observation",
+        "scope_observation",
+        "long_observation",
+        "duplicate_observation",
+        "near_duplicate_observation",
+        "artifact_observation",
+    }.issubset(dimensions["kinds"])
+
+
+def test_randomized_graph_preserves_isolated_two_hop_oracle(tmp_path):
+    graph_path = tmp_path / "randomized.json"
+    _make_graph(
+        graph_path,
+        40,
+        fixture_seed=91,
+        fixture_profile=RANDOMIZED_MIXED_FIXTURE_PROFILE,
+    )
+    graph = json.loads(graph_path.read_text(encoding="utf-8"))
+
+    assert [node["label"] for node in graph["nodes"][-3:]] == [
+        "Gateway Anchor",
+        "Bridge Relay",
+        "Target Widget",
+    ]
+    anchor_ids = {"node_000037", "node_000038", "node_000039"}
+    anchor_edges = [
+        edge
+        for edge in graph["links"]
+        if edge["source"] in anchor_ids or edge["target"] in anchor_ids
+    ]
+    assert [(edge["source"], edge["target"]) for edge in anchor_edges] == [
+        ("node_000037", "node_000038"),
+        ("node_000038", "node_000039"),
+    ]
+
+
+def test_randomized_graph_never_materializes_the_quadratic_pair_space(
+    tmp_path, monkeypatch
+):
+    original_random = BENCHMARK["random"].Random
+
+    class GuardedRandom(original_random):
+        def shuffle(self, values):
+            assert len(values) <= 1_024, "quadratic candidate list was materialized"
+            return super().shuffle(values)
+
+    monkeypatch.setattr(BENCHMARK["random"], "Random", GuardedRandom)
+    graph_path = tmp_path / "stress-shape.json"
+
+    _make_graph(
+        graph_path,
+        1_024,
+        fixture_seed=20_260_805,
+        fixture_profile=RANDOMIZED_MIXED_FIXTURE_PROFILE,
+    )
+
+    graph = json.loads(graph_path.read_text(encoding="utf-8"))
+    assert len(graph["nodes"]) == 1_024
+    assert 1_024 < len(graph["links"]) < 2_048
+
+
+def test_randomized_text_workload_is_shared_by_iris_and_optmem(tmp_path):
+    event_count = 64
+    seed = 31337
+    drafts = BENCHMARK["_iris_drafts"](
+        event_count,
+        fixture_seed=seed,
+        fixture_profile=RANDOMIZED_MIXED_FIXTURE_PROFILE,
+    )
+    source = tmp_path / "optmem-import.txt"
+    _write_optmem_import(
+        source,
+        event_count,
+        fixture_seed=seed,
+        fixture_profile=RANDOMIZED_MIXED_FIXTURE_PROFILE,
+    )
+    rows = source.read_text(encoding="utf-8").splitlines()
+
+    assert len(drafts) == len(rows) == event_count
+    assert all(
+        f"text={draft.content}" in row
+        for draft, row in zip(drafts, rows, strict=True)
+    )
+    assert max(len(row.partition(" ")[2].encode()) for row in rows) <= 280
+    assert [row.partition(" ")[0] for row in rows] == sorted(
+        row.partition(" ")[0] for row in rows
+    )
+    assert len(
+        _fixture_manifest(event_count, seed, RANDOMIZED_MIXED_FIXTURE_PROFILE)[
+            "semantic_sha256"
+        ]
+    ) == 64
 
 
 def test_percentile_uses_nearest_rank():
@@ -103,6 +287,68 @@ def test_median_ci95_is_seeded_deterministic_and_requires_three_samples():
     )
     assert timing["median_ci95_seed"] == STATISTICAL_BOOTSTRAP_SEED
     assert timing["median_ci95_resamples"] == BOOTSTRAP_RESAMPLES
+    assert timing["p99_ms"] == max(values)
+    assert timing["median_absolute_deviation_ms"] == 2.0
+    assert timing["coefficient_of_variation"] > 0
+
+
+def test_timed_command_excludes_warmups_and_emits_one_callback_per_observation(
+    monkeypatch,
+):
+    calls: list[list[str]] = []
+    events: list[dict] = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, f"output-{len(calls)}", "")
+
+    monkeypatch.setitem(_time_command.__globals__, "_run", fake_run)
+    timing, output = _time_command(
+        ["synthetic-command"],
+        repeats=3,
+        warmups=2,
+        progress=events.append,
+        progress_context={"system": "candidate", "task": "exact_retrieval"},
+    )
+
+    assert len(calls) == 5
+    assert timing["sample_count"] == 3
+    assert timing["warmup_runs"] == 2
+    assert len(timing["observations_ms"]) == 3
+    assert output == "output-5"
+    assert [event["completed"] for event in events] == [1, 2, 3]
+    assert all(
+        event
+        == {
+            "system": "candidate",
+            "task": "exact_retrieval",
+            "kind": "timing_observation",
+            "stage": "query",
+            "completed": event["completed"],
+            "total": 3,
+            "warmups": 2,
+            "duration_ms": event["duration_ms"],
+            "elapsed_seconds": event["elapsed_seconds"],
+        }
+        for event in events
+    )
+
+
+def test_subprocess_boundary_forces_utf8_evidence_on_every_host(monkeypatch):
+    captured: dict = {}
+
+    def fake_run(command, **kwargs):
+        captured.update(kwargs)
+        return subprocess.CompletedProcess(command, 0, "Bridge → Target", "")
+
+    monkeypatch.setattr(BENCHMARK["subprocess"], "run", fake_run)
+
+    result = _run(["synthetic-command"], env={"IRIS_SENTINEL": "present"})
+
+    assert result.stdout == "Bridge → Target"
+    assert captured["encoding"] == "utf-8"
+    assert captured["env"]["PYTHONIOENCODING"] == "utf-8"
+    assert captured["env"]["IRIS_SENTINEL"] == "present"
 
 
 def test_efficiency_qualification_does_not_hide_mandatory_failures():
@@ -265,6 +511,73 @@ def test_ingest_trials_alternate_order_and_report_distribution():
     assert timing["latency_measurement"] == "median_and_p95_of_fresh_store_ingests"
 
 
+def test_ingest_trials_exclude_warmups_emit_callbacks_and_cleanup(
+    tmp_path, monkeypatch
+):
+    calls: list[tuple[str, Path, int, str]] = []
+    events: list[dict] = []
+    globals_ = _measure_ingest_trials.__globals__
+    monkeypatch.setitem(
+        globals_, "_validate_optmem_repo", lambda _repo: tmp_path / "memo"
+    )
+
+    def fake_iris(root, event_count, *, fixture_seed, fixture_profile):
+        assert root.is_dir()
+        (root / "written").write_text("iris", encoding="utf-8")
+        calls.append(("iris_memory", root, fixture_seed, fixture_profile))
+        return 0.004
+
+    def fake_optmem(
+        _repo,
+        _memo,
+        root,
+        event_count,
+        *,
+        fixture_seed,
+        fixture_profile,
+    ):
+        assert root.is_dir()
+        (root / "written").write_text("optmem", encoding="utf-8")
+        calls.append(("optmem", root, fixture_seed, fixture_profile))
+        return 0.002
+
+    monkeypatch.setitem(globals_, "_measure_iris_ingest", fake_iris)
+    monkeypatch.setitem(globals_, "_measure_optmem_ingest", fake_optmem)
+    trial_root = tmp_path / "trials"
+    samples, orders = _measure_ingest_trials(
+        trial_root,
+        event_count=64,
+        repeats=3,
+        optmem_repo=tmp_path / "optmem",
+        fixture_seed=77,
+        fixture_profile=RANDOMIZED_MIXED_FIXTURE_PROFILE,
+        warmups=2,
+        progress=events.append,
+    )
+
+    assert orders == [
+        ("iris_memory", "optmem"),
+        ("optmem", "iris_memory"),
+        ("iris_memory", "optmem"),
+    ]
+    assert samples == {
+        "iris_memory": [0.004, 0.004, 0.004],
+        "optmem": [0.002, 0.002, 0.002],
+    }
+    assert len(calls) == 10
+    assert len(events) == 6
+    assert {event["kind"] for event in events} == {"ingest_observation"}
+    assert {event["system"] for event in events} == {"iris_memory", "optmem"}
+    assert all(event["warmups"] == 2 for event in events)
+    assert all(event["fixture_seed"] == 77 for event in events)
+    assert all(
+        event["fixture_profile"] == RANDOMIZED_MIXED_FIXTURE_PROFILE
+        for event in events
+    )
+    assert list(trial_root.iterdir()) == []
+    assert all(not path.exists() for _system, path, _seed, _profile in calls)
+
+
 def test_optmem_part_chars_uses_the_same_estimated_token_budget():
     estimated_character_budget = int(CONTEXT_BUDGET * 3.5)
     assert (
@@ -327,6 +640,119 @@ def test_iris_event_storage_snapshot_precedes_temporal_facts(tmp_path):
     assert event_only["events"] == 10
     assert event_only["facts"] == 0
     assert store.stats()["facts"] == 2
+
+
+def test_iris_randomized_result_binds_text_and_graph_fixture_manifests(tmp_path):
+    seed = 4242
+    graph = tmp_path / "graph.json"
+    _make_graph(
+        graph,
+        32,
+        fixture_seed=seed,
+        fixture_profile=RANDOMIZED_MIXED_FIXTURE_PROFILE,
+    )
+    events: list[dict] = []
+
+    result = BENCHMARK["_iris_results"](
+        tmp_path / "iris",
+        graph,
+        event_count=32,
+        repeats=1,
+        fixture_seed=seed,
+        fixture_profile=RANDOMIZED_MIXED_FIXTURE_PROFILE,
+        warmups=1,
+        progress=events.append,
+    )
+
+    assert result["fixture"]["semantic_sha256"] == _fixture_manifest(
+        32, seed, RANDOMIZED_MIXED_FIXTURE_PROFILE
+    )["semantic_sha256"]
+    assert result["fixture"]["graph_sha256"] == _sha256_file(graph)
+    assert result["exact_retrieval"]["correct"] is True
+    assert result["graph_two_hop"]["correct"] is True
+    assert result["temporal_retrieval"]["historical_correct"] is True
+    assert result["temporal_retrieval"]["current_correct"] is True
+    assert result["scope_isolation"]["cross_scope_leak"] is False
+    assert len(events) == 2
+    assert {event["task"] for event in events} == {
+        "exact_retrieval",
+        "structural_two_hop",
+    }
+    assert all(event["warmups"] == 1 for event in events)
+
+
+def test_optmem_randomized_result_binds_the_shared_semantic_manifest(
+    tmp_path, monkeypatch
+):
+    seed = 5150
+    event_count = 32
+    repo = tmp_path / "optmem-repo"
+    repo.mkdir()
+    memo = repo / "memo"
+    memo.write_text("synthetic", encoding="utf-8")
+    globals_ = BENCHMARK["_optmem_results"].__globals__
+    monkeypatch.setitem(
+        globals_,
+        "_optmem_checkout",
+        lambda _repo: {
+            "memo": memo,
+            "commit": "commit",
+            "tree_hash": "tree",
+            "tracked_dirty": False,
+            "memo_sha256": "memo-sha",
+            "allowed_untracked_count": 0,
+            "allowed_untracked_status_sha256": "status-sha",
+        },
+    )
+
+    def fake_run(command, *, cwd=None, env=None, check=True):
+        del cwd, check
+        memory_root = Path(env["MEMORY_DIR"]) if env else None
+        stdout = ""
+        if command[-1] == "init":
+            assert memory_root is not None
+            memory_root.mkdir(parents=True, exist_ok=True)
+            (memory_root / "LOG.txt").write_bytes(b"")
+        elif "import" in command:
+            assert memory_root is not None
+            (memory_root / "LOG.txt").write_bytes(
+                b"x" * event_count * OPTMEM_LOG_RECORD_BYTES
+            )
+            stdout = "import complete"
+        elif command[-1] == "wake":
+            stdout = "You are awake."
+        elif "recall" in command:
+            query = command[-1]
+            if query == BENCHMARK["EXACT_MARKER"]:
+                stdout = f"Exact retrieval marker {query}"
+            elif query == "storage_state":
+                stdout = "remote_archive local_ledger"
+            elif query == BENCHMARK["SCOPE_MARKER"]:
+                stdout = query
+            else:
+                stdout = "Synthetic operational observation"
+        return subprocess.CompletedProcess(command, 0, stdout, "")
+
+    monkeypatch.setitem(globals_, "_run", fake_run)
+    events: list[dict] = []
+    result = BENCHMARK["_optmem_results"](
+        repo,
+        tmp_path / "run",
+        event_count=event_count,
+        repeats=2,
+        fixture_seed=seed,
+        fixture_profile=RANDOMIZED_MIXED_FIXTURE_PROFILE,
+        warmups=1,
+        progress=events.append,
+    )
+
+    assert result["fixture"] == _fixture_manifest(
+        event_count, seed, RANDOMIZED_MIXED_FIXTURE_PROFILE
+    )
+    assert result["event_ingest"]["persisted_items"] == event_count
+    assert result["exact_retrieval"]["correct"] is True
+    assert len(events) == 2
+    assert all(event["system"] == "optmem" for event in events)
 
 
 def test_git_provenance_reports_the_real_clean_and_dirty_states(tmp_path):
@@ -623,6 +1049,13 @@ def test_graphify_query_executes_verified_module_not_wrapper(tmp_path, monkeypat
     result = BENCHMARK["_graphify_results"](wrapper, graph, repeats=3)
 
     assert result["graph_two_hop"]["correct"] is True
+    assert result["fixture"] == {
+        "schema": BENCHMARK["FIXTURE_SCHEMA"],
+        "seed": SYNTHETIC_SEED,
+        "profile": SEQUENTIAL_FIXTURE_PROFILE,
+        "graph_sha256": _sha256_file(graph),
+        "dimensions": {"graph_nodes": 10, "graph_edges": 9},
+    }
     assert commands
     assert all(
         command[:4] == ["verified-python", "-I", "-m", "graphify"]
