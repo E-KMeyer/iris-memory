@@ -1,36 +1,27 @@
-# Relatório de QA — IRIS Efficiency Observatory
+# Relatório de QA — IRIS Benchmark
 
 Data: 2026-08-05  
-Alvo principal: Chromium, 1440 × 900, servidor local.
+Alvo: Chromium, 1440 × 900, servidor local.
 
 ## Fluxo validado
 
-1. Estado inicial carregou com Start habilitado, 0/5 cargas, quatro sinais, três sistemas e sete gráficos.
-2. Start iniciou uma execução real e ficou desabilitado durante o processamento.
-3. O estado `running` exibiu “Coletando evidência” e exatamente um próximo segmento ativo.
-4. A execução terminou em `complete`, com 5/5 segmentos concluídos.
-5. Foram renderizadas 15 linhas suportadas e 75 marcadores medidos.
-6. Cobertura, contexto estrutural, latência exata e ingestão durável da Iris receberam valores.
-7. O servidor manteve o mesmo PID e o mesmo horário de início antes e depois do benchmark.
+1. Estado inicial: três alvos, sete gráficos e sete seletores de métrica.
+2. Start bloqueou os três alvos e exibiu exatamente um próximo segmento ativo.
+3. Os sete gráficos permaneceram simultâneos no painel `live` durante a coleta.
+4. A execução terminou em 5/5 e abriu automaticamente o painel `review`.
+5. O gráfico ampliado exibiu séries, pontos e três linhas de valores finais.
+6. A troca para “Ingestão” alterou gráfico, tabela, direção e resultado por fade.
+7. A troca do alvo para Graphify atualizou destaque e estado sem repetir o benchmark.
+8. O PID e o horário de início permaneceram iguais antes e depois do Start.
 
-## Resultado observado
+## Integridade
 
-- Cobertura Iris: 7/8.
-- Contexto estrutural no último ponto: 331 proxy.
-- Latência exata Iris no ensaio: 61,24 ms.
-- Ingestão durável Iris no ensaio: 33,2 mil eventos/s.
-- Conclusão do protocolo: diagnóstico sem ranking por proveniência inelegível nesta execução.
-
-Os valores são evidência daquele ensaio local; não são fixtures incorporadas à interface.
-
-## Integridade da interface
-
-- 0 erros de console.
-- 0 exceções de página.
-- 0 requisições falhas.
-- 0 overflow horizontal em 1440 × 900.
-- foco programático e visível confirmado no botão Start.
-- modo de movimento reduzido confirmado.
+- 112 testes Python aprovados.
+- lint, JavaScript e build aprovados.
+- 0 erros de console, exceções de página ou requisições falhas.
+- 0 overflow horizontal ou vertical em 1440 × 900 nos estados `running` e `complete`.
+- movimento reduzido: transições efetivas de `0.01 ms`.
+- execução em árvore suja exibiu `INELEGÍVEL`, sem posição ou vitória falsa.
 
 ## Evidência visual
 

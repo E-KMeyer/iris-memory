@@ -1,48 +1,42 @@
 {
-  "version": 1,
+  "version": 2,
   "principles": {
     "purposeBeforeEffect": true,
-    "mobileFirst": false,
+    "desktopFirst": true,
     "reducedMotionEquivalent": true
   },
   "tokens": {
-    "duration": {"fast": 0.16, "standard": 0.42, "slow": 0.8},
-    "distancePx": {"mobile": 8, "desktop": 18},
-    "easing": {
-      "enter": [0.22, 1, 0.36, 1],
-      "exit": [0.4, 0, 1, 1]
-    }
+    "duration": {"fast": 0.15, "panel": 0.22},
+    "distancePx": {"panel": 5, "metric": 4},
+    "easing": {"enter": [0.22, 1, 0.36, 1]}
   },
   "sections": [
     {
-      "id": "command-deck",
-      "purpose": "Confirmar conexão, estado e início",
-      "trigger": "state-change",
-      "desktop": {"mode": "deterministic-motion", "behavior": "Pulso curto e contraste de estado"},
-      "mobile": {"mode": "deterministic-motion", "behavior": "Mesmo feedback sem deslocamento"},
-      "reducedMotion": {"mode": "static", "behavior": "Estado final imediato"},
-      "fallback": "Texto, ícone e cor de estado",
-      "acceptance": "Nenhum feedback depende da animação"
-    },
-    {
-      "id": "run-pulse",
-      "purpose": "Mostrar quantas cargas reais foram concluídas",
+      "id": "run-progress",
+      "purpose": "Confirmar cargas realmente recebidas",
       "trigger": "sample-event",
-      "desktop": {"mode": "deterministic-motion", "behavior": "Segmento acende e feixe avança"},
-      "mobile": {"mode": "deterministic-motion", "behavior": "Segmentos compactos"},
-      "reducedMotion": {"mode": "static", "behavior": "Segmentos mudam instantaneamente"},
+      "desktop": {"mode": "deterministic-motion", "behavior": "Segmento ativo pulsa; concluído fica violeta"},
+      "reducedMotion": {"mode": "static", "behavior": "Estado troca imediatamente"},
       "fallback": "Contador textual X/5",
-      "acceptance": "O segmento nunca antecipa um sample não recebido"
+      "acceptance": "Nenhum segmento antecipa um sample"
     },
     {
-      "id": "measurement-curves",
-      "purpose": "Revelar a evidência nova sem esconder valores anteriores",
-      "trigger": "render-sample",
-      "desktop": {"mode": "deterministic-motion", "behavior": "Traço e pontos entram em 420 ms"},
-      "mobile": {"mode": "deterministic-motion", "behavior": "Fade curto"},
-      "reducedMotion": {"mode": "static", "behavior": "SVG final imediato"},
-      "fallback": "Curva estática e legenda numérica",
-      "acceptance": "A animação não altera coordenadas nem duração da medição"
+      "id": "live-to-review",
+      "purpose": "Separar coleta simultânea de análise detalhada",
+      "trigger": "complete-event",
+      "desktop": {"mode": "deterministic-motion", "behavior": "Fade de 220 ms e deslocamento de 5 px"},
+      "reducedMotion": {"mode": "static", "behavior": "Painel final imediato"},
+      "fallback": "aria-hidden acompanha o painel visível",
+      "acceptance": "Dados e foco não dependem do fade"
+    },
+    {
+      "id": "metric-switch",
+      "purpose": "Trocar a métrica sem perder contexto espacial",
+      "trigger": "metric-tab-click",
+      "desktop": {"mode": "deterministic-motion", "behavior": "Fade de 150 ms no gráfico ampliado"},
+      "reducedMotion": {"mode": "static", "behavior": "SVG e tabela mudam imediatamente"},
+      "fallback": "aria-selected identifica a métrica ativa",
+      "acceptance": "A série gravada não é recalculada"
     }
   ]
 }

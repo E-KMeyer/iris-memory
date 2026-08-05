@@ -43,15 +43,16 @@ uv run python benchmarks/compare_baselines.py \
 
 The workload covers exact retrieval, historical/current facts, project-scope
 isolation, two-hop structural traversal, bounded context and audited
-redaction. Schema v2 first qualifies mandatory capabilities and then reports a
+redaction. Schema v3 first qualifies mandatory capabilities and then reports a
 Pareto envelope for throughput, storage, atomicity, latency and estimated
 context use under the same 512-token character proxy; it deliberately emits no
-universal weighted score. The measured
-2026-08-05 run and interpretation are
-documented in
+universal weighted score. It includes every raw timing observation,
+deterministic bootstrap CI95, exact raw output plus digest, and verified source
+and runtime provenance. Dirty or exploratory runs emit no resource winner or
+recommendation. The measured 2026-08-05 run and interpretation are documented in
 [`docs/COMPARATIVE_BENCHMARK.md`](../docs/COMPARATIVE_BENCHMARK.md).
 
-The documented rerun preserves the original results as the baseline and records
-the optimized graph-import result separately: 76.648 seconds before and 0.323
-seconds after at 10k nodes/9,999 edges. Keep both JSON outputs outside version
-control under `benchmark-results/` when reproducing an optimization.
+The decision-grade 1k and 10k raw JSON artifacts are published under
+[`docs/benchmark-artifacts/`](../docs/benchmark-artifacts/). Keep ad-hoc reruns
+outside version control under `benchmark-results/` until their provenance and
+interpretation have been reviewed.

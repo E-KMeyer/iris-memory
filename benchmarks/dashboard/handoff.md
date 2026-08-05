@@ -1,4 +1,4 @@
-# Handoff — IRIS Efficiency Observatory
+# Handoff — IRIS Benchmark
 
 ## Executar
 
@@ -8,27 +8,25 @@ uv run python benchmarks/dashboard_server.py --status
 uv run python benchmarks/dashboard_server.py --stop
 ```
 
-A interface fica em `http://127.0.0.1:8765`.
+Interface: `http://127.0.0.1:8765`.
 
 ## Estrutura
 
-- `index.html`: semântica, fluxo operacional e sete áreas de gráfico.
-- `styles.css`: base funcional e fallback responsivo existente.
-- `cinematic.css`: direção KaymaSoft, profundidade, estados e motion determinístico.
-- `app.js`: snapshot, SSE, pulso, sinais e SVGs.
-- `project-manifest.json`, `creative-brief.md`, `site-architecture.md`, `storyboard.md`, `motion-map.json`: contrato de direção.
-- `asset-manifest.json`: confirma que não há mídia externa.
+- `index.html`: seletor de alvo e painéis `live`/`review`.
+- `cinematic.css`: tela desktop sem scroll, legibilidade, estados e fades funcionais.
+- `app.js`: snapshot, SSE, persistência do alvo, sete SVGs e classificação qualificada.
+- `dashboard_server.py`: execução, proveniência e retenção do último resultado.
 
-## Contratos que não devem ser quebrados
+## Contratos
 
-- Start continua sendo a única ação primária.
-- Cada segmento concluído exige um evento `sample` real.
-- Marcadores são medições; linhas são interpolação visual.
-- N/D representa capacidade ausente ou não comparável e nunca vira zero.
-- Cobertura funcional não é fundida em um score universal de velocidade.
-- As três séries mantêm rótulo e padrão de linha além da cor.
-- O conteúdo inteiro continua disponível com movimento reduzido.
+- Start é a única ação que inicia trabalho.
+- Sete gráficos permanecem simultâneos durante a coleta.
+- `complete` abre automaticamente o gráfico ampliado.
+- Trocar alvo ou métrica não repete nem altera a medição gravada.
+- Verde/vermelho só aparecem se a execução for elegível; amarelo bloqueia conclusão em árvore suja.
+- Posições seguem a direção da métrica; `N/D` não participa do ranking.
+- O servidor não encerra nem reinicia ao final de uma execução.
 
 ## Publicação
 
-Nenhum deploy de produção foi executado ou autorizado. O servidor permanece local e não usa segredos, analytics ou integrações externas.
+Servidor local, sem analytics, mídia, fontes remotas, segredos ou deploy de produção.

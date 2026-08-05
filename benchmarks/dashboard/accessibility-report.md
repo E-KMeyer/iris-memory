@@ -1,28 +1,27 @@
 # Relatório de acessibilidade
 
-Alvo de projeto: WCAG AA. Este relatório registra inspeção automatizada e manual limitada; não declara conformidade total nem substitui teste com tecnologia assistiva.
+Alvo: WCAG AA. A inspeção não equivale a uma declaração completa de conformidade.
 
 ## Verificado
 
-- Um `h1` identifica o produto e títulos seguem hierarquia por seção.
-- Start é um botão nativo, alcançável por teclado e com foco visível.
-- Estado global usa região `status` com `aria-live="polite"`.
-- O pulso de carga usa `role="progressbar"`, limites 0–5 e valor atualizado.
-- Cada SVG possui nome acessível, descrição textual e valores finais na legenda.
-- Sistemas não dependem apenas de cor: rótulos e padrões sólido, tracejado e pontilhado permanecem.
-- `prefers-reduced-motion: reduce` reduz animações a `0.01 ms` e mantém todo o conteúdo.
+- H1 único e títulos hierárquicos para coleta e revisão.
+- Start, três alvos e sete métricas usam controles nativos com foco visível.
+- Alvo expõe `aria-pressed`; métrica ativa expõe `aria-selected`.
+- Estado usa `role=status`; cargas usam `role=progressbar` com valor atualizado.
+- Painel inativo recebe `aria-hidden` e não aceita ponteiro.
+- SVGs têm nome e descrição; valores finais também aparecem em texto e tabela.
+- Sistemas diferem por rótulo, cor e padrões sólido, tracejado e pontilhado.
+- `prefers-reduced-motion` reduz todas as transições sem ocultar dados.
 
-## Contraste medido
+## Contraste
 
-- Texto principal `#f4f6ff` / `#050713`: 18,61:1.
-- Texto secundário `#9aa3bc` / `#050713`: 7,97:1.
-- Texto discreto `#77809a` / `#050713`: 5,10:1.
-- Linha Iris `#6556ff` / plot `#070b17`: 4,05:1, acima do limiar de 3:1 para gráficos.
-- Linha OptMem `#008dff` / plot: 5,85:1.
-- Linha Graphify `#14d9ef` / plot: 11,41:1.
+- Texto principal `#f2f4fb` sobre `#070914`: contraste alto.
+- Texto secundário `#a3acc0` e discreto `#7f899f` permanecem acima de 4,5:1.
+- As três linhas permanecem acima de 3:1 sobre o plot `#080c18`.
+- Verde e vermelho nunca são o único sinal: `VENCE`, `PERDE` e `INELEGÍVEL` acompanham a cor.
 
-## Pendente para alegar conformidade
+## Pendente
 
-- teste real com leitor de tela;
-- auditoria automatizada com engine dedicada de acessibilidade;
-- validação por usuário que dependa de tecnologia assistiva.
+- teste com leitor de tela real;
+- auditoria com engine dedicada;
+- validação por usuário de tecnologia assistiva.

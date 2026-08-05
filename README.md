@@ -34,7 +34,8 @@ interpretation and index as rebuildable.**
   fusion, and bounded graph expansion;
 - Graphify node-link import with artifact digests, compressed source bytes,
   missing-endpoint policy, and fail-closed shrink detection;
-- strict, independent import of user-owned OptMem `LOG.txt` records;
+- strict, independent import of user-owned OptMem `LOG.txt` records with
+  replay-safe, non-sensitive redaction commitments;
 - sparse 16-by-4 summary cache with source IDs and deterministic invalidation;
 - compact JSONL context that labels retrieved content as untrusted evidence.
 
@@ -154,8 +155,21 @@ uv build
 ```
 
 The benchmark is a deterministic regression smoke test, not evidence of general
-memory superiority. Architecture, source audit, threat boundaries, decisions,
-and evaluation gates are under [`docs/`](docs/).
+memory superiority. The frozen schema-v3 comparison publishes raw observations,
+confidence intervals, outputs and provenance under
+[`docs/benchmark-artifacts/`](docs/benchmark-artifacts/); its qualified,
+non-universal interpretation is in
+[`docs/COMPARATIVE_BENCHMARK.md`](docs/COMPARATIVE_BENCHMARK.md).
+
+The local live dashboard applies the same correctness-first gates before
+showing resource frontiers:
+
+```bash
+uv run python benchmarks/dashboard_server.py --daemon --open
+```
+
+Architecture, source audit, threat boundaries, decisions, and evaluation gates
+are under [`docs/`](docs/).
 
 ## Frozen research inputs
 

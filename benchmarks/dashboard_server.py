@@ -104,6 +104,49 @@ def _dashboard_source_snapshot() -> dict[str, Any]:
     }
 
 
+def _external_identity_snapshot(
+    *, optmem_repo: Path, graphify_bin: Path
+) -> dict[str, Any]:
+    optmem = BASELINE._optmem_checkout(optmem_repo)
+    graphify = BASELINE._graphify_checkout(graphify_bin)
+    return {
+        "valid": True,
+        "optmem": {
+            key: optmem[key]
+            for key in (
+                "commit",
+                "tree_hash",
+                "tracked_dirty",
+                "memo_sha256",
+                "allowed_untracked_count",
+                "allowed_untracked_status_sha256",
+            )
+        },
+        "graphify": {
+            "commit": graphify["commit"],
+            "tree_hash": graphify["tree_hash"],
+            "dirty": graphify["dirty"],
+            "wrapper_sha256": BASELINE._sha256_file(graphify_bin.resolve(strict=True)),
+            "runtime_package_sha256": graphify["runtime_package_sha256"],
+            "runtime_environment_sha256": graphify[
+                "runtime_environment_sha256"
+            ],
+        },
+    }
+
+
+def _safe_external_identity_snapshot(
+    *, optmem_repo: Path, graphify_bin: Path
+) -> dict[str, Any]:
+    try:
+        return _external_identity_snapshot(
+            optmem_repo=optmem_repo,
+            graphify_bin=graphify_bin,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return {"valid": False, "error_type": type(exc).__name__}
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
@@ -219,6 +262,8 @@ def _dashboard_provenance(
     graphify: dict[str, Any],
     graphify_bin: Path,
     source_start: dict[str, Any],
+    external_start: dict[str, Any],
+    external_end: dict[str, Any],
 ) -> dict[str, Any]:
     """Bind a dashboard decision to the exact audited sources it executed."""
 
@@ -259,6 +304,17 @@ def _dashboard_provenance(
         source_start["frozen_source_audit_sha256"]
         == source_end["frozen_source_audit_sha256"]
     )
+    optmem_unchanged = (
+        external_start.get("valid") is True
+        and external_end.get("valid") is True
+        and external_start.get("optmem") == external_end.get("optmem")
+    )
+    graphify_unchanged = (
+        external_start.get("valid") is True
+        and external_end.get("valid") is True
+        and external_start.get("graphify") == external_end.get("graphify")
+    )
+    external_unchanged = optmem_unchanged and graphify_unchanged
     iris = provenance["iris_memory"]
     iris["commit_reproduces_executed_source"] = (
         iris["commit_reproduces_executed_source"]
@@ -293,6 +349,19 @@ def _dashboard_provenance(
         "unchanged_during_run": audit_unchanged,
         "executed_in_benchmark": False,
     }
+    provenance["external_execution_identity"] = {
+        "run_start": external_start,
+        "run_end": external_end,
+        "unchanged_during_run": external_unchanged,
+    }
+    provenance["optmem"]["tracked_dirty"] = (
+        provenance["optmem"]["tracked_dirty"] or not optmem_unchanged
+    )
+    provenance["optmem"]["unchanged_during_run"] = optmem_unchanged
+    provenance["graphify"]["dirty"] = (
+        provenance["graphify"]["dirty"] or not graphify_unchanged
+    )
+    provenance["graphify"]["unchanged_during_run"] = graphify_unchanged
     return provenance
 
 
@@ -325,6 +394,7 @@ def _assemble_result(
     provenance: dict[str, Any],
     config: dict[str, int],
     elapsed_seconds: float,
+    series: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     systems = {
         "iris_memory": iris,
@@ -332,15 +402,49 @@ def _assemble_result(
         "graphify": graphify,
     }
     gates = _independent_gates(iris, optmem, graphify)
+    if series:
+        gates = {
+            system: {
+                gate: all(
+                    point["independent_gates"][system][gate] for point in series
+                )
+                for gate in values
+            }
+            for system, values in gates.items()
+        }
     qualification = _qualification(gates)
     qualified = [name for name, value in qualification.items() if value["qualified"]]
     closest = max(qualification, key=lambda name: qualification[name]["passed"])
 
-    iris_graph_tokens = iris["graph_two_hop"]["estimated_context_tokens"]
-    graphify_graph_tokens = graphify["graph_two_hop"]["estimated_context_tokens"]
-    token_gap = iris_graph_tokens - graphify_graph_tokens
+    # Build the public summary from the same correctness-gated representation
+    # used by the charts.  Callers that assemble a single result without a
+    # sweep must not be able to reintroduce an invalid raw metric here.
+    last_series_point = (
+        series[-1]
+        if series
+        else _series_point(
+            iris=iris,
+            optmem=optmem,
+            graphify=graphify,
+            events=config["events"],
+            graph_nodes=config["graph_nodes"],
+        )
+    )
+    iris_graph_tokens = (
+        last_series_point["token_efficiency"]["structural_two_hop"]["iris_memory"]
+    )
+    graphify_graph_tokens = (
+        last_series_point["token_efficiency"]["structural_two_hop"]["graphify"]
+    )
+    token_gap = (
+        iris_graph_tokens - graphify_graph_tokens
+        if iris_graph_tokens is not None and graphify_graph_tokens is not None
+        else None
+    )
     reduction_target = (
-        100 * token_gap / iris_graph_tokens if iris_graph_tokens and token_gap > 0 else 0.0
+        100 * token_gap / iris_graph_tokens
+        if iris_graph_tokens and token_gap is not None and token_gap > 0
+        else 0.0
     )
 
     baseline_protocol, decision_eligibility = _dashboard_decision_eligibility(
@@ -447,8 +551,14 @@ def _assemble_result(
                 "measured_points": "markers_only",
                 "synthetic_measurements": False,
             },
+            "ingest_comparison": {
+                "iris_memory_boundary": "public in-process atomic batch API",
+                "optmem_boundary": "official fresh CLI import process",
+                "diagnostic_not_universal_winner": True,
+            },
         },
         "systems": systems,
+        "benchmark_series": series or [],
         "independent_readiness": {
             "gate_labels": INDEPENDENT_GATE_LABELS,
             "gates": gates,
@@ -462,8 +572,14 @@ def _assemble_result(
         },
         "token_efficiency": {
             "exact_event": {
-                "iris_memory": iris["exact_retrieval"]["estimated_context_tokens"],
-                "optmem": optmem["exact_retrieval"]["estimated_context_tokens"],
+                "iris_memory": (
+                    last_series_point["token_efficiency"]["exact_event"][
+                        "iris_memory"
+                    ]
+                ),
+                "optmem": (
+                    last_series_point["token_efficiency"]["exact_event"]["optmem"]
+                ),
                 "graphify": None,
             },
             "structural_two_hop": {
@@ -476,28 +592,66 @@ def _assemble_result(
         },
         "resource_views": {
             "exact_latency_ms": {
-                "iris_memory": iris["exact_retrieval"]["median_ms"],
-                "optmem": optmem["exact_retrieval"]["median_ms"],
+                "iris_memory": (
+                    last_series_point["resource_views"]["exact_latency_ms"][
+                        "iris_memory"
+                    ]
+                ),
+                "optmem": (
+                    last_series_point["resource_views"]["exact_latency_ms"][
+                        "optmem"
+                    ]
+                ),
                 "graphify": None,
             },
             "graph_latency_ms": {
-                "iris_memory": iris["graph_two_hop"]["median_ms"],
+                "iris_memory": (
+                    last_series_point["resource_views"]["graph_latency_ms"][
+                        "iris_memory"
+                    ]
+                ),
                 "optmem": None,
-                "graphify": graphify["graph_two_hop"]["median_ms"],
+                "graphify": (
+                    last_series_point["resource_views"]["graph_latency_ms"][
+                        "graphify"
+                    ]
+                ),
             },
             "ingest_items_per_second": {
-                "iris_memory": iris["event_ingest"]["items_per_second"],
-                "optmem": optmem["event_ingest"]["items_per_second"],
+                "iris_memory": (
+                    last_series_point["resource_views"][
+                        "ingest_items_per_second"
+                    ]["iris_memory"]
+                ),
+                "optmem": (
+                    last_series_point["resource_views"][
+                        "ingest_items_per_second"
+                    ]["optmem"]
+                ),
                 "graphify": None,
             },
             "event_storage_bytes_per_item": {
-                name: _event_storage_per_item(name, data)
-                for name, data in systems.items()
+                name: last_series_point["resource_views"][
+                    "event_storage_bytes_per_item"
+                ][name]
+                for name in systems
             },
             "artifact_storage_bytes": {
-                "iris_memory": iris["storage"]["bytes"],
-                "optmem": optmem["storage"]["bytes"],
-                "graphify": graphify["storage"]["graph_json_bytes"],
+                "iris_memory": (
+                    last_series_point["resource_views"]["artifact_storage_bytes"][
+                        "iris_memory"
+                    ]
+                ),
+                "optmem": (
+                    last_series_point["resource_views"]["artifact_storage_bytes"][
+                        "optmem"
+                    ]
+                ),
+                "graphify": (
+                    last_series_point["resource_views"]["artifact_storage_bytes"][
+                        "graphify"
+                    ]
+                ),
             },
         },
         "limits": [
@@ -509,6 +663,156 @@ def _assemble_result(
     }
 
 
+def _query_point_evidence(data: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: data.get(key)
+        for key in (
+            "correct",
+            "sample_count",
+            "observations_ms",
+            "median_ms",
+            "median_ci95_ms",
+            "p95_ms",
+            "estimated_context_tokens",
+            "raw_output",
+            "raw_output_sha256",
+        )
+    }
+
+
+def _ingest_point_evidence(data: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "qualified": BASELINE._ingest_qualifies(data),
+        **{
+            key: data.get(key)
+            for key in (
+                "items",
+                "persisted_items",
+                "durable_ack",
+                "query_ready_after_ingest",
+                "all_or_none",
+                "sample_count",
+                "observations_ms",
+                "median_ms",
+                "median_ci95_ms",
+                "p95_ms",
+            )
+        },
+    }
+
+
+def _gate_point_evidence(
+    *,
+    gates: dict[str, dict[str, bool]],
+    iris: dict[str, Any],
+    optmem: dict[str, Any],
+    graphify: dict[str, Any],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Retain auditable evidence for every readiness boolean at this load."""
+
+    source_audit_details = {
+        "iris_memory": {
+            "evidence": "frozen_source_audit",
+            "finding": "consumes a serialized graph projection",
+        },
+        "optmem": {
+            "evidence": "frozen_source_audit",
+            "finding": "no native structural extractor",
+        },
+        "graphify": {
+            "evidence": "frozen_source_audit",
+            "finding": "native source-to-graph extraction is supported",
+        },
+    }
+    details: dict[str, dict[str, dict[str, Any]]] = {
+        "iris_memory": {
+            "event_ingest": _ingest_point_evidence(iris["event_ingest"]),
+            "exact_event_retrieval": _query_point_evidence(
+                iris["exact_retrieval"]
+            ),
+            "temporal_truth": dict(iris["temporal_retrieval"]),
+            "scope_isolation": dict(iris["scope_isolation"]),
+            "native_structural_extraction": source_audit_details["iris_memory"],
+            "structural_two_hop": _query_point_evidence(iris["graph_two_hop"]),
+            "bounded_context": dict(iris["bounded_context"]),
+            "audited_redaction": dict(iris["audited_redaction"]),
+        },
+        "optmem": {
+            "event_ingest": _ingest_point_evidence(optmem["event_ingest"]),
+            "exact_event_retrieval": _query_point_evidence(
+                optmem["exact_retrieval"]
+            ),
+            "temporal_truth": dict(
+                optmem.get(
+                    "temporal_retrieval",
+                    {"supported": False, "reason": "no temporal fact contract"},
+                )
+            ),
+            "scope_isolation": dict(
+                optmem.get(
+                    "scope_isolation",
+                    {"supported": False, "reason": "recall is not project scoped"},
+                )
+            ),
+            "native_structural_extraction": source_audit_details["optmem"],
+            "structural_two_hop": {
+                "supported": False,
+                "reason": "no structural graph query contract",
+            },
+            "bounded_context": dict(optmem["bounded_context"]),
+            "audited_redaction": dict(
+                optmem.get(
+                    "audited_redaction",
+                    {
+                        "supported": False,
+                        "reason": "forget does not erase the raw append log",
+                    },
+                )
+            ),
+        },
+        "graphify": {
+            "event_ingest": {
+                "supported": False,
+                "reason": "not an event-memory store",
+            },
+            "exact_event_retrieval": dict(
+                graphify.get(
+                    "exact_retrieval",
+                    {
+                        "supported": False,
+                        "correct": False,
+                        "reason": "no exact-event identity contract",
+                    },
+                )
+            ),
+            "temporal_truth": {
+                "supported": False,
+                "reason": "no temporal fact contract",
+            },
+            "scope_isolation": {
+                "supported": False,
+                "reason": "no event project-scope contract",
+            },
+            "native_structural_extraction": source_audit_details["graphify"],
+            "structural_two_hop": _query_point_evidence(
+                graphify["graph_two_hop"]
+            ),
+            "bounded_context": dict(graphify["bounded_context"]),
+            "audited_redaction": {
+                "supported": False,
+                "reason": "no audited event-payload redaction contract",
+            },
+        },
+    }
+    return {
+        system: {
+            gate: {"passed": gates[system][gate], "details": evidence}
+            for gate, evidence in system_details.items()
+        }
+        for system, system_details in details.items()
+    }
+
+
 def _series_point(
     *,
     iris: dict[str, Any],
@@ -517,47 +821,145 @@ def _series_point(
     events: int,
     graph_nodes: int,
 ) -> dict[str, Any]:
-    """Keep only chart evidence in streamed sweep points."""
+    """Keep qualified chart values and enough raw evidence to audit each point."""
+    gates = _independent_gates(iris, optmem, graphify)
+    qualifies = {
+        "exact_event": {
+            "iris_memory": iris["exact_retrieval"]["correct"],
+            "optmem": optmem["exact_retrieval"]["correct"],
+            "graphify": False,
+        },
+        "structural_two_hop": {
+            "iris_memory": iris["graph_two_hop"]["correct"],
+            "optmem": False,
+            "graphify": graphify["graph_two_hop"]["correct"],
+        },
+        "durable_ingest": {
+            "iris_memory": BASELINE._ingest_qualifies(iris["event_ingest"]),
+            "optmem": BASELINE._ingest_qualifies(optmem["event_ingest"]),
+            "graphify": False,
+        },
+    }
+
+    def qualified_value(
+        task: str, system: str, value: float | int | None
+    ) -> float | int | None:
+        return value if qualifies[task][system] else None
+
     return {
         "events": events,
         "graph_nodes": graph_nodes,
+        "independent_gates": gates,
+        "gate_evidence": _gate_point_evidence(
+            gates=gates,
+            iris=iris,
+            optmem=optmem,
+            graphify=graphify,
+        ),
+        "resource_qualification": qualifies,
+        "task_evidence": {
+            "exact_event": {
+                "iris_memory": _query_point_evidence(iris["exact_retrieval"]),
+                "optmem": _query_point_evidence(optmem["exact_retrieval"]),
+            },
+            "structural_two_hop": {
+                "iris_memory": _query_point_evidence(iris["graph_two_hop"]),
+                "graphify": _query_point_evidence(graphify["graph_two_hop"]),
+            },
+            "durable_ingest": {
+                "iris_memory": _ingest_point_evidence(iris["event_ingest"]),
+                "optmem": _ingest_point_evidence(optmem["event_ingest"]),
+            },
+        },
         "token_efficiency": {
             "exact_event": {
-                "iris_memory": iris["exact_retrieval"]["estimated_context_tokens"],
-                "optmem": optmem["exact_retrieval"]["estimated_context_tokens"],
+                "iris_memory": qualified_value(
+                    "exact_event",
+                    "iris_memory",
+                    iris["exact_retrieval"]["estimated_context_tokens"],
+                ),
+                "optmem": qualified_value(
+                    "exact_event",
+                    "optmem",
+                    optmem["exact_retrieval"]["estimated_context_tokens"],
+                ),
                 "graphify": None,
             },
             "structural_two_hop": {
-                "iris_memory": iris["graph_two_hop"]["estimated_context_tokens"],
+                "iris_memory": qualified_value(
+                    "structural_two_hop",
+                    "iris_memory",
+                    iris["graph_two_hop"]["estimated_context_tokens"],
+                ),
                 "optmem": None,
-                "graphify": graphify["graph_two_hop"]["estimated_context_tokens"],
+                "graphify": qualified_value(
+                    "structural_two_hop",
+                    "graphify",
+                    graphify["graph_two_hop"]["estimated_context_tokens"],
+                ),
             },
         },
         "resource_views": {
             "exact_latency_ms": {
-                "iris_memory": iris["exact_retrieval"]["median_ms"],
-                "optmem": optmem["exact_retrieval"]["median_ms"],
+                "iris_memory": qualified_value(
+                    "exact_event", "iris_memory", iris["exact_retrieval"]["median_ms"]
+                ),
+                "optmem": qualified_value(
+                    "exact_event", "optmem", optmem["exact_retrieval"]["median_ms"]
+                ),
                 "graphify": None,
             },
             "graph_latency_ms": {
-                "iris_memory": iris["graph_two_hop"]["median_ms"],
+                "iris_memory": qualified_value(
+                    "structural_two_hop",
+                    "iris_memory",
+                    iris["graph_two_hop"]["median_ms"],
+                ),
                 "optmem": None,
-                "graphify": graphify["graph_two_hop"]["median_ms"],
+                "graphify": qualified_value(
+                    "structural_two_hop",
+                    "graphify",
+                    graphify["graph_two_hop"]["median_ms"],
+                ),
             },
             "ingest_items_per_second": {
-                "iris_memory": iris["event_ingest"]["items_per_second"],
-                "optmem": optmem["event_ingest"]["items_per_second"],
+                "iris_memory": qualified_value(
+                    "durable_ingest",
+                    "iris_memory",
+                    iris["event_ingest"]["items_per_second"],
+                ),
+                "optmem": qualified_value(
+                    "durable_ingest",
+                    "optmem",
+                    optmem["event_ingest"]["items_per_second"],
+                ),
                 "graphify": None,
             },
             "event_storage_bytes_per_item": {
-                "iris_memory": _event_storage_per_item("iris_memory", iris),
-                "optmem": _event_storage_per_item("optmem", optmem),
+                "iris_memory": qualified_value(
+                    "durable_ingest",
+                    "iris_memory",
+                    _event_storage_per_item("iris_memory", iris),
+                ),
+                "optmem": qualified_value(
+                    "durable_ingest",
+                    "optmem",
+                    _event_storage_per_item("optmem", optmem),
+                ),
                 "graphify": None,
             },
             "artifact_storage_bytes": {
-                "iris_memory": iris["storage"]["bytes"],
-                "optmem": optmem["storage"]["bytes"],
-                "graphify": graphify["storage"]["graph_json_bytes"],
+                "iris_memory": qualified_value(
+                    "durable_ingest", "iris_memory", iris["storage"]["bytes"]
+                ),
+                "optmem": qualified_value(
+                    "durable_ingest", "optmem", optmem["storage"]["bytes"]
+                ),
+                "graphify": qualified_value(
+                    "structural_two_hop",
+                    "graphify",
+                    graphify["storage"]["graph_json_bytes"],
+                ),
             },
         },
     }
@@ -578,6 +980,10 @@ def _run_comparison(
     publish: Publish,
 ) -> dict[str, Any]:
     source_start = _dashboard_source_snapshot()
+    external_start = _external_identity_snapshot(
+        optmem_repo=optmem_repo,
+        graphify_bin=graphify_bin,
+    )
     started = time.perf_counter()
     event_points = _sweep_values(
         config["events"], minimum=10, samples=config["samples"]
@@ -697,11 +1103,17 @@ def _run_comparison(
         for system in SYSTEM_LABELS:
             publish({"kind": "phase", "system": system, "status": "complete"})
 
+    external_end = _safe_external_identity_snapshot(
+        optmem_repo=optmem_repo,
+        graphify_bin=graphify_bin,
+    )
     provenance = _dashboard_provenance(
         optmem=optmem,
         graphify=graphify,
         graphify_bin=graphify_bin,
         source_start=source_start,
+        external_start=external_start,
+        external_end=external_end,
     )
     result = _assemble_result(
         iris=iris,
@@ -710,8 +1122,8 @@ def _run_comparison(
         provenance=provenance,
         config=config,
         elapsed_seconds=time.perf_counter() - started,
+        series=series,
     )
-    result["benchmark_series"] = series
     _log(publish, result["independent_readiness"]["decision"]["headline"], level="notice")
     return result
 

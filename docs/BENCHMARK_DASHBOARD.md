@@ -34,20 +34,27 @@ uv run python benchmarks/dashboard_server.py \
   --daemon --open
 ```
 
-The internal page intentionally exposes only the three system descriptions,
-seven charts and a **Start** button. Start runs the frozen default of 1,000
-events, 1,000 graph nodes, seven timed repetitions and five logarithmically
-spaced real workloads. Every marker is a measured workload; connecting lines
-are visual interpolation, not observed intermediate values. The browser
-receives every completed point, phase and log over a local Server-Sent Events
-stream over HTTP/1.1, so the SVG lines grow while the benchmark is running. At
-each point, ingestion uses at least three fresh stores in alternating system
-order and reports medians rather than a favorable observation.
+The internal page exposes an independent-system selector, the global readiness
+decision, seven resource charts and a **Start** button. Start runs the frozen
+default of 1,000 events, 1,000 graph nodes, seven timed repetitions and five
+logarithmically spaced real workloads. Every marker is a measured workload;
+connecting lines interpolate only contiguous qualified points and never bridge
+an invalid measurement. The browser receives every completed point, phase and
+log over a local Server-Sent Events stream over HTTP/1.1, so the SVG lines grow
+while the benchmark is running. At each point, ingestion uses at least three
+fresh stores in alternating system order and reports medians rather than a
+favorable observation.
 
 Runs with fewer than three query repetitions are visibly marked
 **EXPERIMENTAL** and emit neither a ranking nor a decision conclusion. This is
 useful for checking the interface quickly without turning a diagnostic sample
 into benchmark evidence.
+
+Three repetitions alone are not enough. Dashboard schema v2 also requires a
+clean Iris commit, unchanged loaded/run-start/run-end source manifests, clean
+verified Graphify and OptMem revisions, and a SHA-256-bound frozen source
+audit. A source change during a run or a long-lived server executing code from
+an older checkout produces **NÃO REPRODUZÍVEL**, with no winner or ranking.
 
 ## What is judged
 
@@ -64,14 +71,22 @@ probes. Every candidate must provide all eight capabilities:
 8. audited redaction.
 
 The distinction between gates and resource metrics prevents a fast but
-incomplete tool from winning. Only systems that pass every gate can be compared
-for the final resource trade-off. The resource panels then expose:
+incomplete tool from becoming the universal winner. The eight-gate result asks
+whether any system is independently complete. Separately, each resource lane
+compares only systems that produced a correct, qualified result for that same
+task; a system can lead a specialized frontier without passing all eight gates.
+The resource panels expose:
 
 - the shared `ceil(Unicode code points / 3.5)` context proxy for exact and
   structural work (it is not a model tokenizer);
 - median query-latency curves;
 - durable ingestion-throughput curves;
 - ingestion-artifact bytes per item and total-artifact curves.
+
+The ingestion curve is diagnostic rather than a universal winner: Iris uses
+its public in-process atomic batch API, while OptMem uses its official fresh CLI
+import process. Every point preserves this boundary together with raw timing
+observations and CI95.
 
 The exact-retrieval context lane is intentionally labelled asymmetric: Iris
 returns provenance-rich JSON while OptMem returns a matching raw line. The
@@ -90,6 +105,7 @@ even when its two-hop query is correct. Graphify is invoked as a comparison
 baseline; its executable is not folded into the proposed Iris runtime.
 This gate is established from the frozen source audit; the dashboard does not
 execute a production source extractor for each system.
+The JSON result records the audit digest and explicitly marks that distinction.
 
 This makes the current conclusion falsifiable: Iris may be the closest
 candidate, but it is not called an independently complete memory until a native
@@ -97,10 +113,16 @@ extractor passes the same frozen gate.
 
 ## Runtime contract
 
-The server uses only Python's standard library and serves three local assets.
+The server uses only Python's standard library and serves four local assets.
 It does not use a CDN, send telemetry or execute browser-provided shell text.
 Input is restricted to bounded integers, one benchmark may run at a time, and
 the generated fixture lives in a temporary directory.
+
+`POST /api/run` accepts JSON only and rejects cross-origin browser requests, so
+another site cannot spend local CPU by submitting a form to the loopback
+server. Daemon reuse, status and shutdown bind the PID-file identity to the
+`server_pid` returned by the configured health port. A mismatched PID/port
+fails closed without sending a signal or overwriting the PID file.
 
 Endpoints:
 

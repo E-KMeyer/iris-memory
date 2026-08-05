@@ -44,10 +44,16 @@ def test_cinematic_dashboard_assets_are_served_without_external_media() -> None:
         thread.join(timeout=2)
 
     assert 'href="/cinematic.css"' in index
-    assert "IRIS Efficiency Observatory" in index
+    assert "Eficiência de memória" in index
+    assert 'id="target-selector"' in index
+    assert 'id="live-panel"' in index
+    assert 'id="review-panel"' in index
+    assert index.count('data-metric="') == 7
+    assert index.count('role="tab"') == 7
     assert "https://" not in index
     assert "@font-face" not in stylesheet
     assert "--iris: #6556ff" in stylesheet
     assert "--optmem: #008dff" in stylesheet
     assert "--graphify: #14d9ef" in stylesheet
+    assert 'body[data-panel="review"] .live-panel' in stylesheet
     assert "prefers-reduced-motion: reduce" in stylesheet

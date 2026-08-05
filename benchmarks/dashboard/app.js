@@ -12,6 +12,24 @@ const COLORS = {
   graphify: "var(--graphify)",
 };
 const SVG_NS = "http://www.w3.org/2000/svg";
+const OUTCOME_LABELS = {
+  pending: "—",
+  frontier: "MELHOR MEDIDO",
+  measured: "VALOR MEDIDO",
+  unsupported: "N/D",
+  ineligible: "INELEGÍVEL",
+  diagnostic: "DIAGNÓSTICO",
+};
+
+const charts = [
+  { key: "exact-tokens", id: "chart-exact-tokens", group: "CONTEXTO", title: "Recuperação exata", path: ["token_efficiency", "exact_event"], unit: "proxy", digits: 0, xKey: "events", xLabel: "eventos", direction: "lower", caveat: "Proxy comum sobre saídas assimétricas; mede tamanho do artefato, não equivalência funcional." },
+  { key: "graph-tokens", id: "chart-graph-tokens", group: "CONTEXTO", title: "Consulta estrutural", path: ["token_efficiency", "structural_two_hop"], unit: "proxy", digits: 0, xKey: "graph_nodes", xLabel: "nós", direction: "lower", caveat: "Frontier da tarefa estrutural correta no último ponto; não é ranking universal." },
+  { key: "exact-latency", id: "chart-exact-latency", group: "LATÊNCIA", title: "Recuperação exata", path: ["resource_views", "exact_latency_ms"], unit: "ms", digits: 2, xKey: "events", xLabel: "eventos", direction: "lower", caveat: "Latência da tarefa qualificada no último ponto; não é ranking universal." },
+  { key: "graph-latency", id: "chart-graph-latency", group: "LATÊNCIA", title: "Consulta estrutural", path: ["resource_views", "graph_latency_ms"], unit: "ms", digits: 2, xKey: "graph_nodes", xLabel: "nós", direction: "lower", caveat: "Latência da tarefa estrutural correta no último ponto; não é ranking universal." },
+  { key: "ingest", id: "chart-ingest", group: "VAZÃO", title: "Ingestão durável", path: ["resource_views", "ingest_items_per_second"], unit: "itens/s", digits: 0, xKey: "events", xLabel: "eventos", direction: "higher", comparable: false, caveat: "Curva diagnóstica: IRIS in-process × OptMem CLI fresca; sem classificação." },
+  { key: "storage-item", id: "chart-storage-item", group: "ARMAZENAMENTO", title: "Bytes por evento", path: ["resource_views", "event_storage_bytes_per_item"], unit: "B/evento", digits: 1, xKey: "events", xLabel: "eventos", direction: "lower", caveat: "Bytes do artefato de ingestão por evento; responsabilidades armazenadas diferem." },
+  { key: "storage-total", id: "chart-storage-total", group: "ARMAZENAMENTO", title: "Artefato total", path: ["resource_views", "artifact_storage_bytes"], unit: "bytes", digits: 0, bytes: true, dualScale: true, xLabel: "eventos / nós", direction: "lower", comparable: false, caveat: "Artefatos não equivalentes: ledger + grafo + índices, log cru e JSON de grafo; sem classificação." },
+];
 
 const ui = {
   button: document.querySelector("#run-button"),
@@ -19,23 +37,37 @@ const ui = {
   status: document.querySelector("#run-status"),
   clock: document.querySelector("#run-clock"),
   connection: document.querySelector("#connection-dot"),
-  disclosure: document.querySelector("#benchmark-disclosure"),
-  protocolLabel: document.querySelector("#protocol-label"),
-  protocolDetail: document.querySelector("#protocol-detail"),
+  targetSelector: document.querySelector("#target-selector"),
+  targetButtons: [...document.querySelectorAll("[data-target]")],
   progress: document.querySelector("#run-progress"),
   progressLabel: document.querySelector("#run-progress-label"),
-  decisionHeadline: document.querySelector("#decision-headline"),
-  decisionDetail: document.querySelector("#decision-detail"),
-  signalCoverage: document.querySelector("#signal-coverage"),
-  signalCoverageNote: document.querySelector("#signal-coverage-note"),
-  signalContext: document.querySelector("#signal-context"),
-  signalContextNote: document.querySelector("#signal-context-note"),
-  signalLatency: document.querySelector("#signal-latency"),
-  signalLatencyNote: document.querySelector("#signal-latency-note"),
-  signalIngest: document.querySelector("#signal-ingest"),
-  signalIngestNote: document.querySelector("#signal-ingest-note"),
+  protocolLabel: document.querySelector("#protocol-label"),
+  protocolRepeats: document.querySelector("#protocol-repeats"),
+  targetResult: document.querySelector(".target-result"),
+  targetResultLabel: document.querySelector("#target-result-label"),
+  targetResultDetail: document.querySelector("#target-result-detail"),
+  readinessDecision: document.querySelector("#readiness-decision"),
+  readinessStatus: document.querySelector("#readiness-status"),
+  readinessHeadline: document.querySelector("#readiness-headline"),
+  readinessDetail: document.querySelector("#readiness-detail"),
+  metricCaveat: document.querySelector("#metric-caveat"),
+  livePanel: document.querySelector("#live-panel"),
+  reviewPanel: document.querySelector("#review-panel"),
+  metricTabs: [...document.querySelectorAll("[data-chart]")],
+  analysisCard: document.querySelector("#analysis-card"),
+  analysisGroup: document.querySelector("#analysis-group"),
+  analysisTitle: document.querySelector("#analysis-title"),
+  analysisUnit: document.querySelector("#analysis-unit"),
+  analysisChart: document.querySelector("#analysis-chart"),
+  analysisScale: document.querySelector("#analysis-scale"),
+  analysisValues: document.querySelector("#analysis-values"),
+  analysisDirection: document.querySelector("#analysis-direction"),
+  analysisPoints: document.querySelector("#analysis-points"),
+  analysisTarget: document.querySelector("#analysis-target"),
+  analysisOutcome: document.querySelector("#analysis-outcome"),
 };
 
+const storedTarget = localStorage.getItem("iris-benchmark-target");
 const state = {
   status: "idle",
   startedAt: null,
@@ -43,21 +75,22 @@ const state = {
   result: null,
   config: null,
   totalPoints: 5,
-  latestMessage: "Pronto para executar",
+  latestMessage: "Pronto",
+  target: SYSTEMS.includes(storedTarget) ? storedTarget : "iris_memory",
+  activeMetric: charts[0].key,
+  metricSwapTimer: null,
 };
-
-const charts = [
-  { id: "chart-exact-tokens", path: ["token_efficiency", "exact_event"], unit: "proxy", digits: 0, xKey: "events", xLabel: "eventos" },
-  { id: "chart-graph-tokens", path: ["token_efficiency", "structural_two_hop"], unit: "proxy", digits: 0, xKey: "graph_nodes", xLabel: "nós do grafo" },
-  { id: "chart-exact-latency", path: ["resource_views", "exact_latency_ms"], unit: "ms", digits: 2, xKey: "events", xLabel: "eventos" },
-  { id: "chart-graph-latency", path: ["resource_views", "graph_latency_ms"], unit: "ms", digits: 2, xKey: "graph_nodes", xLabel: "nós do grafo" },
-  { id: "chart-ingest", path: ["resource_views", "ingest_items_per_second"], unit: "itens/s", digits: 0, xKey: "events", xLabel: "eventos" },
-  { id: "chart-storage-item", path: ["resource_views", "event_storage_bytes_per_item"], unit: "B/evento", digits: 1, xKey: "events", xLabel: "eventos" },
-  { id: "chart-storage-total", path: ["resource_views", "artifact_storage_bytes"], unit: "bytes", digits: 0, bytes: true, xKey: "events", xLabel: "escala da carga" },
-];
 
 function getPath(value, path) {
   return path.reduce((current, key) => current?.[key], value);
+}
+
+function getSeries() {
+  return state.result?.benchmark_series ?? state.series ?? [];
+}
+
+function decisionEligible() {
+  return state.result?.measurement_protocol?.conclusion_eligible === true;
 }
 
 function formatNumber(value, digits = 0) {
@@ -86,31 +119,23 @@ function compactNumber(value) {
   }).format(value);
 }
 
-function metricText(value, spec) {
-  if (!Number.isFinite(value)) return "N/D";
-  return spec.bytes
-    ? formatBytes(value)
-    : `${formatNumber(value, spec.digits)} ${spec.unit}`;
+function scaleText(sample, spec, { accessible = false } = {}) {
+  if (!sample) return "—";
+  if (spec.dualScale) {
+    if (accessible) return `${formatNumber(sample.events)} eventos / ${formatNumber(sample.graph_nodes)} nós`;
+    return `${compactNumber(sample.events)} ev / ${compactNumber(sample.graph_nodes)} nós`;
+  }
+  return compactNumber(sample[spec.xKey]);
 }
 
-function comparisonText(primary, baseline, noun, { higherIsBetter = false } = {}) {
-  if (!Number.isFinite(primary) || !Number.isFinite(baseline) || baseline === 0) return null;
-  const ratio = primary / baseline;
-  if (Math.abs(ratio - 1) < 0.015) return `Praticamente igual ao ${noun}`;
-  const relation = ratio > 1
-    ? `${formatNumber(ratio, 1)}×`
-    : `${formatNumber(1 / ratio, 1)}×`;
-  if (higherIsBetter) {
-    return ratio > 1 ? `${relation} a vazão do ${noun}` : `${relation} abaixo do ${noun}`;
-  }
-  return ratio > 1 ? `${relation} o custo do ${noun}` : `${relation} mais econômica que ${noun}`;
+function metricText(value, spec) {
+  if (!Number.isFinite(value)) return "N/D";
+  return spec.bytes ? formatBytes(value) : `${formatNumber(value, spec.digits)} ${spec.unit}`;
 }
 
 function svgElement(name, attributes = {}) {
   const element = document.createElementNS(SVG_NS, name);
-  for (const [key, value] of Object.entries(attributes)) {
-    element.setAttribute(key, value);
-  }
+  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
   return element;
 }
 
@@ -128,82 +153,117 @@ function smoothPath(points) {
   return path;
 }
 
-function renderLineChart(spec) {
-  const container = document.querySelector(`#${spec.id}`);
-  const series = state.result?.benchmark_series ?? state.series ?? [];
-  const width = 720;
-  const height = 270;
-  const plot = { left: 62, right: 704, top: 22, bottom: 222 };
+function measuredSegments(series, spec, system, xFor, yFor) {
+  const segments = [];
+  let current = [];
+  for (const [index, sample] of series.entries()) {
+    const value = getPath(sample, spec.path)?.[system];
+    if (Number.isFinite(value)) {
+      current.push({ x: xFor(index), y: yFor(value), value });
+    } else if (current.length) {
+      segments.push(current);
+      current = [];
+    }
+  }
+  if (current.length) segments.push(current);
+  return segments;
+}
+
+function metricRankable(spec) {
+  return decisionEligible() && spec.comparable !== false;
+}
+
+function metricOutcome(spec) {
+  const latest = getSeries().at(-1);
+  if (!latest || state.status !== "complete") return { outcome: "pending", best: null, target: null };
+  const values = getPath(latest, spec.path) ?? {};
+  const target = values[state.target];
+  if (!Number.isFinite(target)) return { outcome: "unsupported", best: null, target: null };
+  if (!decisionEligible()) return { outcome: "ineligible", best: null, target };
+  if (spec.comparable === false) return { outcome: "diagnostic", best: null, target };
+  const finite = SYSTEMS.map((system) => values[system]).filter(Number.isFinite);
+  if (!finite.length) return { outcome: "unsupported", best: null, target: null };
+  const best = spec.direction === "higher" ? Math.max(...finite) : Math.min(...finite);
+  return {
+    outcome: target === best ? "frontier" : "measured",
+    best,
+    target,
+  };
+}
+
+function rankValues(spec) {
+  const latest = getSeries().at(-1);
+  const values = getPath(latest, spec.path) ?? {};
+  return SYSTEMS.map((system) => ({
+    system,
+    value: values[system],
+    rank: metricRankable(spec) && Number.isFinite(values[system])
+      ? 1 + SYSTEMS.filter((other) => Number.isFinite(values[other]) && (
+        spec.direction === "higher" ? values[other] > values[system] : values[other] < values[system]
+      )).length
+      : null,
+  }));
+}
+
+function renderLineChart(spec, container, { large = false } = {}) {
+  const series = getSeries();
+  const width = large ? 1040 : 500;
+  const height = large ? 450 : 228;
+  const plot = large
+    ? { left: 74, right: 1018, top: 25, bottom: 390 }
+    : { left: 45, right: 488, top: 15, bottom: 185 };
   const allValues = series.flatMap((sample) => {
     const values = getPath(sample, spec.path) ?? {};
     return SYSTEMS.map((system) => values[system]).filter(Number.isFinite);
   });
   const maximum = allValues.length ? Math.max(...allValues) : 1;
-  const yMaximum = maximum * 1.12 || 1;
+  const yMaximum = maximum * 1.1 || 1;
   const xFor = (index) => plot.left + (index * (plot.right - plot.left)) / Math.max(1, series.length - 1);
   const yFor = (value) => plot.bottom - (value / yMaximum) * (plot.bottom - plot.top);
   const svg = svgElement("svg", {
-    class: "chart-svg",
+    class: `chart-svg${large ? " chart-svg-large" : ""}`,
     viewBox: `0 0 ${width} ${height}`,
     role: "img",
-    "aria-label": `${container.getAttribute("aria-label")}; ${series.length} pontos medidos; linhas são interpolação apenas visual`,
+    "aria-label": `${container.getAttribute("aria-label")}; ${series.length} pontos medidos`,
   });
 
   const latest = series.at(-1);
   const description = svgElement("desc");
   description.textContent = latest
-    ? SYSTEMS.map((system) => {
-      const value = getPath(latest, spec.path)?.[system];
-      return `${LABELS[system]} ${metricText(value, spec)}`;
-    }).join("; ")
+    ? `${spec.dualScale ? `Escalas: ${series.map((sample) => scaleText(sample, spec, { accessible: true })).join("; ")}. ` : ""}${SYSTEMS.map((system) => `${LABELS[system]} ${metricText(getPath(latest, spec.path)?.[system], spec)}`).join("; ")}`
     : "Nenhuma medição disponível.";
   svg.append(description);
 
-  const gradientId = `${spec.id}-iris-area`;
+  const gradientId = `${container.id || "analysis"}-${spec.key}-${state.target}-area`;
   const definitions = svgElement("defs");
-  const gradient = svgElement("linearGradient", {
-    id: gradientId,
-    x1: "0",
-    y1: "0",
-    x2: "0",
-    y2: "1",
-  });
+  const gradient = svgElement("linearGradient", { id: gradientId, x1: "0", y1: "0", x2: "0", y2: "1" });
   gradient.append(
-    svgElement("stop", { offset: "0%", "stop-color": "#6556ff", "stop-opacity": "0.18" }),
-    svgElement("stop", { offset: "100%", "stop-color": "#6556ff", "stop-opacity": "0" }),
+    svgElement("stop", { offset: "0%", "stop-color": COLORS[state.target], "stop-opacity": large ? "0.16" : "0.11" }),
+    svgElement("stop", { offset: "100%", "stop-color": COLORS[state.target], "stop-opacity": "0" }),
   );
   definitions.append(gradient);
   svg.append(definitions);
 
-  for (let index = 0; index <= 10; index += 1) {
-    const x = plot.left + (index * (plot.right - plot.left)) / 10;
-    svg.append(svgElement("line", {
-      x1: x,
-      y1: plot.top,
-      x2: x,
-      y2: plot.bottom,
-      class: index % 2 ? "chart-grid-line minor" : "chart-grid-line",
-    }));
+  const verticalLines = large ? 10 : 5;
+  const horizontalLines = large ? 8 : 4;
+  for (let index = 0; index <= verticalLines; index += 1) {
+    const x = plot.left + (index * (plot.right - plot.left)) / verticalLines;
+    svg.append(svgElement("line", { x1: x, y1: plot.top, x2: x, y2: plot.bottom, class: "chart-grid-line" }));
   }
-  for (let index = 0; index <= 8; index += 1) {
-    const y = plot.top + (index * (plot.bottom - plot.top)) / 8;
-    svg.append(svgElement("line", {
-      x1: plot.left,
-      y1: y,
-      x2: plot.right,
-      y2: y,
-      class: index % 2 ? "chart-grid-line minor" : "chart-grid-line",
-    }));
+  for (let index = 0; index <= horizontalLines; index += 1) {
+    const y = plot.top + (index * (plot.bottom - plot.top)) / horizontalLines;
+    svg.append(svgElement("line", { x1: plot.left, y1: y, x2: plot.right, y2: y, class: "chart-grid-line" }));
   }
 
-  for (let index = 0; index <= 4; index += 1) {
+  const yTicks = large ? 4 : 2;
+  for (let index = 0; index <= yTicks; index += 1) {
     const label = svgElement("text", {
-      x: plot.left - 9,
-      y: plot.top + (index * (plot.bottom - plot.top)) / 4 + 4,
+      x: plot.left - 7,
+      y: plot.top + (index * (plot.bottom - plot.top)) / yTicks + 3,
       class: "chart-tick-label",
       "text-anchor": "end",
     });
-    label.textContent = compactNumber(yMaximum * (1 - index / 4));
+    label.textContent = compactNumber(yMaximum * (1 - index / yTicks));
     svg.append(label);
   }
 
@@ -212,111 +272,89 @@ function renderLineChart(spec) {
     for (const index of indexes) {
       const label = svgElement("text", {
         x: xFor(index),
-        y: plot.bottom + 19,
+        y: plot.bottom + (large ? 24 : 17),
         class: "chart-tick-label",
         "text-anchor": index === 0 ? "start" : index === series.length - 1 ? "end" : "middle",
       });
-      label.textContent = compactNumber(series[index][spec.xKey]);
+      label.textContent = scaleText(series[index], spec);
       svg.append(label);
     }
   }
 
-  const yLabel = svgElement("text", { x: plot.left, y: 14, class: "chart-axis-label" });
-  yLabel.textContent = spec.unit;
-  const xLabel = svgElement("text", { x: plot.right, y: height - 7, class: "chart-axis-label", "text-anchor": "end" });
+  const unitLabel = svgElement("text", { x: plot.left, y: large ? 16 : 10, class: "chart-axis-label" });
+  unitLabel.textContent = spec.unit;
+  const xLabel = svgElement("text", { x: plot.right, y: height - 5, class: "chart-axis-label", "text-anchor": "end" });
   xLabel.textContent = spec.xLabel;
-  svg.append(yLabel, xLabel);
+  svg.append(unitLabel, xLabel);
 
-  const pointsBySystem = Object.fromEntries(SYSTEMS.map((system) => [
+  const segmentsBySystem = Object.fromEntries(SYSTEMS.map((system) => [
     system,
-    series.flatMap((sample, index) => {
-      const value = getPath(sample, spec.path)?.[system];
-      return Number.isFinite(value) ? [{ x: xFor(index), y: yFor(value), value }] : [];
-    }),
+    measuredSegments(series, spec, system, xFor, yFor),
   ]));
 
-  const irisPoints = pointsBySystem.iris_memory;
-  if (irisPoints.length > 1) {
-    const area = svgElement("path", {
-      d: `${smoothPath(irisPoints)} L ${irisPoints.at(-1).x} ${plot.bottom} L ${irisPoints[0].x} ${plot.bottom} Z`,
-      class: "chart-area",
-      fill: `url(#${gradientId})`,
-      "aria-hidden": "true",
-    });
-    svg.append(area);
+  for (const [segmentIndex, targetPoints] of segmentsBySystem[state.target].entries()) {
+    if (targetPoints.length > 1) {
+      svg.append(svgElement("path", {
+        d: `${smoothPath(targetPoints)} L ${targetPoints.at(-1).x} ${plot.bottom} L ${targetPoints[0].x} ${plot.bottom} Z`,
+        class: "chart-area",
+        fill: `url(#${gradientId})`,
+        "data-segment": segmentIndex,
+        "aria-hidden": "true",
+      }));
+    }
+  }
+
+  for (const system of SYSTEMS) {
+    for (const [segmentIndex, points] of segmentsBySystem[system].entries()) {
+      const path = svgElement("path", {
+        d: smoothPath(points),
+        class: `chart-line${system === state.target ? " is-target" : ""}`,
+        "data-system": system,
+        "data-segment": segmentIndex,
+        "data-interpolation": "visual-only-within-contiguous-measurements",
+      });
+      path.style.setProperty("--system-color", COLORS[system]);
+      svg.append(path);
+      for (const point of points) {
+        const circle = svgElement("circle", {
+          cx: point.x,
+          cy: point.y,
+          r: large ? 4.2 : 2.8,
+          class: `chart-point${system === state.target ? " is-target" : ""}`,
+          "data-system": system,
+          "data-segment": segmentIndex,
+        });
+        circle.style.setProperty("--system-color", COLORS[system]);
+        const title = svgElement("title");
+        title.textContent = `${LABELS[system]}: ${metricText(point.value, spec)}`;
+        circle.append(title);
+        svg.append(circle);
+      }
+    }
   }
 
   if (series.length) {
     svg.append(svgElement("line", {
-      x1: xFor(series.length - 1),
-      y1: plot.top,
-      x2: xFor(series.length - 1),
-      y2: plot.bottom,
-      class: "chart-scan-line",
-      "aria-hidden": "true",
+      x1: xFor(series.length - 1), y1: plot.top, x2: xFor(series.length - 1), y2: plot.bottom,
+      class: "chart-scan-line", "aria-hidden": "true",
     }));
-  }
-
-  for (const system of SYSTEMS) {
-    const points = pointsBySystem[system];
-    if (!points.length) continue;
-    const path = svgElement("path", {
-      d: smoothPath(points),
-      class: "chart-line",
-      "data-system": system,
-      "data-interpolation": "visual-only",
-    });
-    path.style.setProperty("--system-color", COLORS[system]);
-    svg.append(path);
-    for (const [index, point] of points.entries()) {
-      const circle = svgElement("circle", {
-        cx: point.x,
-        cy: point.y,
-        r: 3.2,
-        class: "chart-point",
-      });
-      circle.style.setProperty("--system-color", COLORS[system]);
-      circle.style.animationDelay = `${index * 45}ms`;
-      const title = svgElement("title");
-      title.textContent = `${LABELS[system]}: ${metricText(point.value, spec)}`;
-      circle.append(title);
-      svg.append(circle);
-    }
-  }
-
-  if (!series.length) {
-    const empty = svgElement("text", {
-      x: width / 2,
-      y: height / 2,
-      class: "chart-empty",
-      "text-anchor": "middle",
-    });
-    empty.textContent = "AGUARDANDO START";
+  } else {
+    const empty = svgElement("text", { x: width / 2, y: height / 2, class: "chart-empty", "text-anchor": "middle" });
+    empty.textContent = "SEM DADOS";
     svg.append(empty);
   }
 
-  const legend = document.createElement("div");
-  legend.className = "chart-legend";
+  const values = document.createElement("div");
+  values.className = "chart-values";
   for (const system of SYSTEMS) {
     const value = latest ? getPath(latest, spec.path)?.[system] : null;
-    const item = document.createElement("div");
-    item.className = "legend-item";
+    const item = document.createElement("span");
     item.dataset.system = system;
-    item.dataset.supported = String(Number.isFinite(value));
-    item.style.setProperty("--system-color", COLORS[system]);
-    const swatch = document.createElement("span");
-    swatch.className = "legend-swatch";
-    const name = document.createElement("span");
-    name.className = "legend-name";
-    name.textContent = LABELS[system];
-    const output = document.createElement("span");
-    output.className = "legend-value";
-    output.textContent = metricText(value, spec);
-    item.append(swatch, name, output);
-    legend.append(item);
+    item.dataset.target = String(system === state.target);
+    item.innerHTML = `<i aria-hidden="true"></i><b>${LABELS[system]}</b><output>${metricText(value, spec)}</output>`;
+    values.append(item);
   }
-  container.replaceChildren(svg, legend);
-  container.closest(".chart-card").dataset.hasData = String(Boolean(series.length));
+  container.replaceChildren(svg, values);
 }
 
 function renderProgress() {
@@ -324,140 +362,122 @@ function renderProgress() {
   while (ui.progress.children.length < maximum) {
     const step = document.createElement("span");
     step.dataset.step = String(ui.progress.children.length + 1);
-    const indicator = document.createElement("i");
-    const label = document.createElement("b");
-    label.textContent = "…";
-    step.append(indicator, label);
+    step.append(document.createElement("i"), document.createElement("b"));
     ui.progress.append(step);
   }
-  const count = Math.min(maximum, state.result?.benchmark_series?.length ?? state.series.length);
+  const series = getSeries();
+  const count = Math.min(maximum, series.length);
   ui.progress.style.gridTemplateColumns = `repeat(${maximum}, minmax(0, 1fr))`;
   ui.progress.setAttribute("aria-valuemax", String(maximum));
   ui.progress.setAttribute("aria-valuenow", String(count));
   ui.progressLabel.textContent = `${count} / ${maximum}`;
   for (const [index, step] of [...ui.progress.children].entries()) {
     step.hidden = index >= maximum;
-    let stepState = "waiting";
-    if (index < count) stepState = "complete";
-    else if (state.status === "running" && index === count) stepState = "active";
-    step.dataset.state = stepState;
-    const measured = (state.result?.benchmark_series ?? state.series)[index];
-    if (measured) step.querySelector("b").textContent = compactNumber(measured.events);
+    step.dataset.state = index < count ? "complete" : state.status === "running" && index === count ? "active" : "waiting";
+    const measured = series[index];
+    step.querySelector("b").textContent = measured ? compactNumber(measured.events) : "—";
   }
 }
 
-function renderSignals() {
-  const series = state.result?.benchmark_series ?? state.series;
-  const latest = series.at(-1);
-  const qualification = state.result?.independent_readiness?.qualification?.iris_memory;
-
-  if (qualification) {
-    ui.signalCoverage.textContent = `${qualification.passed} / ${qualification.required}`;
-    ui.signalCoverageNote.textContent = `${formatNumber(qualification.coverage_percent, 1)}% dos gates obrigatórios`;
-  } else {
-    ui.signalCoverage.textContent = "—";
-    ui.signalCoverageNote.textContent = "Aguardando os oito gates";
-  }
-
-  const structural = latest?.token_efficiency?.structural_two_hop ?? {};
-  ui.signalContext.textContent = Number.isFinite(structural.iris_memory)
-    ? `${formatNumber(structural.iris_memory)} proxy`
-    : "—";
-  ui.signalContextNote.textContent = comparisonText(
-    structural.iris_memory,
-    structural.graphify,
-    "Graphify",
-  ) ?? "Proxy do último ponto";
-
-  const exactLatency = latest?.resource_views?.exact_latency_ms ?? {};
-  ui.signalLatency.textContent = Number.isFinite(exactLatency.iris_memory)
-    ? `${formatNumber(exactLatency.iris_memory, 2)} ms`
-    : "—";
-  ui.signalLatencyNote.textContent = comparisonText(
-    exactLatency.iris_memory,
-    exactLatency.optmem,
-    "OptMem",
-  ) ?? "Mediana da Iris";
-
-  const ingest = latest?.resource_views?.ingest_items_per_second ?? {};
-  ui.signalIngest.textContent = Number.isFinite(ingest.iris_memory)
-    ? `${compactNumber(ingest.iris_memory)} /s`
-    : "—";
-  ui.signalIngestNote.textContent = comparisonText(
-    ingest.iris_memory,
-    ingest.optmem,
-    "OptMem",
-    { higherIsBetter: true },
-  ) ?? "Persistida e consultável";
-}
-
-function renderDecision() {
-  const decision = state.result?.independent_readiness?.decision;
-  if (decision) {
-    ui.decisionHeadline.textContent = decision.headline;
-    ui.decisionDetail.textContent = decision.detail;
-  } else if (state.status === "running") {
-    ui.decisionHeadline.textContent = "Coletando evidência";
-    ui.decisionDetail.textContent = "Os sinais aparecem conforme cada carga real é concluída. Nenhuma conclusão é antecipada.";
-  } else if (state.status === "error") {
-    ui.decisionHeadline.textContent = "Execução interrompida";
-    ui.decisionDetail.textContent = state.latestMessage;
-  } else {
-    ui.decisionHeadline.textContent = "Pronto para executar";
-    ui.decisionDetail.textContent = "A eficácia funcional é verificada antes do consumo de recursos. Pressione Start para iniciar cinco cargas reais.";
-  }
-}
-
-function render() {
-  document.body.dataset.runState = state.status;
-  ui.button.disabled = state.status === "running";
-  ui.buttonLabel.textContent = state.status === "running" ? "Executando" : "Start";
-  ui.status.textContent = state.latestMessage;
+function renderProtocol() {
   const protocol = state.result?.measurement_protocol;
   const repeats = protocol?.query_repeats ?? state.config?.repeats;
-  const experimental = protocol?.experimental ?? (Number.isInteger(repeats) && repeats < 3);
-  const conclusionEligible = protocol?.conclusion_eligible
-    ?? (Number.isInteger(repeats) && repeats >= 3);
-  ui.disclosure.dataset.experimental = String(!conclusionEligible);
-  if (experimental) {
-    ui.protocolLabel.textContent = "EXPERIMENTAL";
-    ui.protocolDetail.textContent = `${repeats} repetição(ões) de consulta: pontos diagnósticos, sem conclusão ou ranking.`;
-  } else if (conclusionEligible && Number.isInteger(repeats)) {
-    ui.protocolLabel.textContent = "PROTOCOLO VÁLIDO";
-    ui.protocolDetail.textContent = `${repeats} repetições com proveniência limpa; resultado elegível para conclusão.`;
-  } else if (Number.isInteger(repeats)) {
-    ui.protocolLabel.textContent = "NÃO REPRODUZÍVEL";
-    const reasons = protocol?.ineligibility_reasons ?? [];
-    ui.protocolDetail.textContent = reasons.length
-      ? `Sem conclusão ou ranking: ${reasons.join("; ")}.`
-      : "Sem conclusão ou ranking: a proveniência desta execução não é reproduzível.";
-  } else {
-    ui.protocolLabel.textContent = "PROTOCOLO";
-    ui.protocolDetail.textContent = "Conclusões exigem no mínimo 3 repetições de consulta.";
-  }
-  for (const spec of charts) renderLineChart(spec);
-  renderProgress();
-  renderSignals();
-  renderDecision();
+  const eligible = protocol?.conclusion_eligible;
+  ui.protocolRepeats.textContent = Number.isInteger(repeats) ? String(repeats) : "—";
+  if (eligible === true) ui.protocolLabel.textContent = "VÁLIDO";
+  else if (eligible === false) ui.protocolLabel.textContent = "INELEGÍVEL";
+  else if (Number.isInteger(repeats) && repeats < 3) ui.protocolLabel.textContent = "EXPERIMENTAL";
+  else ui.protocolLabel.textContent = "—";
 
   const qualification = state.result?.independent_readiness?.qualification;
   for (const system of SYSTEMS) {
-    const output = document.querySelector(`#score-${system}`);
     const score = qualification?.[system];
-    output.textContent = score ? `${score.passed}/${score.required}` : "—";
-    const coverage = document.querySelector(`#coverage-${system}`);
-    coverage.style.width = score ? `${score.coverage_percent}%` : "0%";
+    document.querySelector(`#score-${system}`).textContent = score ? `${score.passed}/${score.required}` : "—";
   }
 }
 
+function renderReadiness() {
+  const decision = state.result?.independent_readiness?.decision;
+  const status = decision?.status ?? (state.status === "running" ? "running" : "pending");
+  ui.readinessDecision.dataset.status = status;
+  ui.readinessStatus.textContent = `STATUS · ${status.toUpperCase()}`;
+  ui.readinessHeadline.textContent = decision?.headline
+    ?? (state.status === "running" ? "Medindo os oito gates independentes" : "Aguardando os oito gates independentes");
+  ui.readinessDetail.textContent = decision?.detail
+    ?? "Nenhum frontier por métrica substitui esta decisão geral.";
+}
+
+function renderTargets(spec) {
+  const result = metricOutcome(spec);
+  for (const button of ui.targetButtons) {
+    const selected = button.dataset.target === state.target;
+    button.setAttribute("aria-pressed", String(selected));
+    button.dataset.selected = String(selected);
+    button.dataset.outcome = selected ? result.outcome : "none";
+    button.disabled = state.status === "running";
+  }
+  ui.targetSelector.disabled = state.status === "running";
+  ui.targetResult.dataset.outcome = result.outcome;
+  ui.targetResultLabel.textContent = result.outcome === "pending"
+    ? `${LABELS[state.target]} · aguardando`
+    : `${LABELS[state.target]} · ${OUTCOME_LABELS[result.outcome]}`;
+  if (result.outcome === "unsupported") ui.targetResultDetail.textContent = "Métrica sem valor qualificado para o alvo";
+  else if (result.outcome === "ineligible") ui.targetResultDetail.textContent = `${metricText(result.target, spec)} · sem decisão classificatória`;
+  else if (result.outcome === "diagnostic") ui.targetResultDetail.textContent = `${metricText(result.target, spec)} · leitura descritiva, sem classificação`;
+  else if (result.outcome === "frontier") ui.targetResultDetail.textContent = `${metricText(result.target, spec)} · melhor valor medido no último ponto`;
+  else if (result.outcome === "measured") ui.targetResultDetail.textContent = `${metricText(result.target, spec)} · melhor medido ${metricText(result.best, spec)} no último ponto`;
+  else ui.targetResultDetail.textContent = "—";
+}
+
+function renderAnalysis() {
+  const spec = charts.find((candidate) => candidate.key === state.activeMetric) ?? charts[0];
+  ui.analysisGroup.textContent = spec.group;
+  ui.analysisTitle.textContent = spec.title;
+  ui.analysisUnit.textContent = `${spec.unit} ${spec.direction === "higher" ? "↑" : "↓"}`;
+  ui.analysisDirection.textContent = spec.direction === "higher" ? "MAIOR" : "MENOR";
+  ui.analysisPoints.textContent = String(getSeries().length);
+  ui.analysisTarget.textContent = LABELS[state.target];
+  ui.metricCaveat.textContent = spec.caveat;
+  ui.metricCaveat.dataset.comparable = String(spec.comparable !== false);
+  const result = metricOutcome(spec);
+  ui.analysisOutcome.textContent = OUTCOME_LABELS[result.outcome];
+  ui.analysisOutcome.dataset.outcome = result.outcome;
+  ui.analysisScale.textContent = scaleText(getSeries().at(-1), spec);
+
+  const rows = rankValues(spec);
+  ui.analysisValues.replaceChildren(...rows.map(({ system, value, rank }) => {
+    const row = document.createElement("tr");
+    row.dataset.system = system;
+    row.dataset.target = String(system === state.target);
+    const position = metricRankable(spec) ? (rank ? `${rank}º` : "N/D") : "—";
+    row.innerHTML = `<th><i aria-hidden="true"></i>${LABELS[system]}</th><td>${metricText(value, spec)}</td><td>${position}</td>`;
+    return row;
+  }));
+  renderLineChart(spec, ui.analysisChart, { large: true });
+  renderTargets(spec);
+}
+
+function render() {
+  const completed = state.status === "complete";
+  document.body.dataset.runState = state.status;
+  document.body.dataset.panel = completed ? "review" : "live";
+  ui.livePanel.setAttribute("aria-hidden", String(completed));
+  ui.reviewPanel.setAttribute("aria-hidden", String(!completed));
+  ui.button.disabled = state.status === "running";
+  ui.buttonLabel.textContent = state.status === "running" ? "Executando" : "Start";
+  ui.status.textContent = state.latestMessage;
+
+  renderProgress();
+  renderProtocol();
+  renderReadiness();
+  for (const spec of charts) renderLineChart(spec, document.querySelector(`#${spec.id}`));
+  renderAnalysis();
+}
+
 function completionMessage(result) {
-  if (result?.measurement_protocol?.experimental) {
-    return "Execução experimental concluída — sem ranking";
-  }
-  if (result?.measurement_protocol?.conclusion_eligible === false) {
-    return "Execução diagnóstica concluída — proveniência inelegível";
-  }
-  return "Execução concluída";
+  if (result?.measurement_protocol?.experimental) return "Concluído · experimental";
+  if (result?.measurement_protocol?.conclusion_eligible === false) return "Concluído · inelegível";
+  return "Concluído";
 }
 
 function resetForRun(config = null) {
@@ -467,7 +487,7 @@ function resetForRun(config = null) {
   state.result = null;
   state.config = config;
   state.totalPoints = config?.samples ?? 5;
-  state.latestMessage = `Executando ponto 1 de ${state.totalPoints}`;
+  state.latestMessage = `Executando · 0/${state.totalPoints}`;
   render();
 }
 
@@ -477,16 +497,11 @@ function applySnapshot(snapshot) {
   state.series = snapshot.series ?? snapshot.result?.benchmark_series ?? [];
   state.result = snapshot.result ?? null;
   state.config = snapshot.config ?? snapshot.result?.config ?? null;
-  state.totalPoints = snapshot.point_total
-    ?? snapshot.result?.benchmark_series?.length
-    ?? snapshot.config?.samples
-    ?? 5;
-  if (state.status === "complete") {
-    state.latestMessage = completionMessage(snapshot.result);
-  }
-  else if (state.status === "running") state.latestMessage = `Executando · ${state.series.length}/${state.totalPoints} pontos`;
-  else if (state.status === "error") state.latestMessage = snapshot.error ?? "Falha na execução";
-  else state.latestMessage = "Pronto para executar";
+  state.totalPoints = snapshot.point_total ?? snapshot.result?.benchmark_series?.length ?? snapshot.config?.samples ?? 5;
+  if (state.status === "complete") state.latestMessage = completionMessage(snapshot.result);
+  else if (state.status === "running") state.latestMessage = `Executando · ${state.series.length}/${state.totalPoints}`;
+  else if (state.status === "error") state.latestMessage = snapshot.error ?? "Falha";
+  else state.latestMessage = "Pronto";
   render();
 }
 
@@ -502,9 +517,7 @@ function handleEvent(event) {
     case "sample":
       state.totalPoints = event.total;
       state.series.push(event.sample);
-      state.latestMessage = event.index === event.total
-        ? "Finalizando resultados"
-        : `Executando ponto ${event.index + 1} de ${event.total}`;
+      state.latestMessage = `Executando · ${event.index}/${event.total}`;
       render();
       break;
     case "complete":
@@ -542,6 +555,19 @@ async function startBenchmark() {
   }
 }
 
+function selectMetric(key) {
+  if (key === state.activeMetric) return;
+  window.clearTimeout(state.metricSwapTimer);
+  ui.analysisCard.classList.add("is-switching");
+  for (const tab of ui.metricTabs) tab.setAttribute("aria-selected", String(tab.dataset.chart === key));
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  state.metricSwapTimer = window.setTimeout(() => {
+    state.activeMetric = key;
+    renderAnalysis();
+    requestAnimationFrame(() => ui.analysisCard.classList.remove("is-switching"));
+  }, reduced ? 0 : 140);
+}
+
 function updateClock() {
   let elapsed = 0;
   if (state.startedAt) {
@@ -559,6 +585,15 @@ function updateClock() {
 }
 
 ui.button.addEventListener("click", startBenchmark);
+for (const button of ui.targetButtons) {
+  button.addEventListener("click", () => {
+    if (state.status === "running") return;
+    state.target = button.dataset.target;
+    localStorage.setItem("iris-benchmark-target", state.target);
+    render();
+  });
+}
+for (const tab of ui.metricTabs) tab.addEventListener("click", () => selectMetric(tab.dataset.chart));
 
 fetch("/api/state")
   .then((response) => response.json())
@@ -570,9 +605,7 @@ fetch("/api/state")
   });
 
 const events = new EventSource("/api/events");
-events.onopen = () => {
-  ui.connection.dataset.state = "connected";
-};
+events.onopen = () => { ui.connection.dataset.state = "connected"; };
 events.onerror = () => {
   ui.connection.dataset.state = "error";
   if (state.status !== "running") {

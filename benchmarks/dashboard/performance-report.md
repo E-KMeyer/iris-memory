@@ -1,28 +1,30 @@
 # Relatório de desempenho do frontend
 
-Medição local em Chromium headless, viewport 1440 × 900, servidor em `127.0.0.1`. Os números descrevem este ambiente e não são uma promessa de produção.
+Medição local em Chromium headless, 1440 × 900, `127.0.0.1`.
 
-## Resultado
+## Navegação
 
-- DOMContentLoaded: 157 ms.
-- evento `load`: 160,2 ms.
+- DOMContentLoaded: 107,3 ms.
+- load: 108,7 ms.
 - origens externas: 0.
 - imagens, vídeo, áudio, WebGL e fontes remotas: 0.
 - dependências JavaScript novas: 0.
 
-## Peso
+## Peso estático
 
-- HTML: 10.869 bytes; aproximadamente 3.025 bytes com gzip.
-- CSS base: 8.159 bytes; aproximadamente 2.257 bytes com gzip.
-- CSS cinematográfico: 21.438 bytes; aproximadamente 5.049 bytes com gzip.
-- JavaScript: 21.781 bytes; aproximadamente 6.154 bytes com gzip.
-- total estático estimado com gzip: aproximadamente 16,5 KiB.
+| Recurso | Bruto | gzip aproximado |
+| --- | ---: | ---: |
+| HTML | 9.590 B | 2.601 B |
+| CSS base | 8.159 B | 2.257 B |
+| CSS da bancada | 17.314 B | 3.856 B |
+| JavaScript | 27.153 B | 7.582 B |
+| Total | 62.216 B | 16.296 B |
 
-O servidor local atual não comprime respostas. No ensaio, os recursos e o snapshot completo transferiram 94.618 bytes; 42.040 bytes pertenciam ao `/api/state` já preenchido pelo benchmark anterior.
+O snapshot preenchido em `/api/state` mediu 104.865 B nesta execução. O servidor local não comprime respostas.
 
-## Decisões de orçamento
+## Orçamento
 
-- Motion é CSS/SVG determinístico e não toca no relógio do benchmark.
-- Nenhum loop de vídeo ou renderizador contínuo compete por CPU/GPU.
-- Animação contínua existe somente no indicador ativo enquanto uma execução está em andamento.
-- Movimento reduzido preserva um estado estático equivalente.
+- Apenas CSS/SVG determinístico.
+- Nenhum renderizador contínuo compete com o benchmark.
+- Pulso contínuo existe somente enquanto há uma carga ativa.
+- Fades não tocam no relógio nem nos dados medidos.

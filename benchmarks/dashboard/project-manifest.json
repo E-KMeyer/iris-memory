@@ -1,6 +1,6 @@
 {
   "project": {
-    "id": "iris-efficiency-observatory",
+    "id": "iris-efficiency-benchmark",
     "brand": "KaymaSoft / IRIS",
     "type": "internal-software-dashboard",
     "language": "pt-BR",
@@ -17,19 +17,19 @@
     }
   },
   "creative": {
-    "concept": "Observatório técnico: a execução atravessa cinco cargas e deixa um rastro luminoso de evidência",
-    "mood": ["preciso", "imersivo", "operacional", "sóbrio"],
+    "concept": "Bancada técnica: sete sinais simultâneos durante a coleta e uma métrica ampliada na revisão",
+    "mood": ["preciso", "denso", "operacional", "sóbrio"],
     "palette": {
       "iris": "#6556ff",
       "optmem": "#008dff",
       "graphify": "#14d9ef",
       "background": "#050713"
     },
-    "references": ["Instrumentação científica", "telemetria de missão", "curvas técnicas em tempo real"],
+    "references": ["Instrumentação científica", "benchmark de engenharia", "curvas técnicas em tempo real"],
     "forbiddenElements": ["hero publicitário", "claims inventados", "verde de marca", "vídeo decorativo", "3D", "scroll sequestrado"]
   },
   "motion": {
-    "intensity": "medium",
+    "intensity": "low",
     "preferredMode": "deterministic-motion",
     "reducedMotionRequired": true,
     "audio": "off",
@@ -37,7 +37,7 @@
   },
   "mobile": {
     "priority": true,
-    "strategy": "compatibility-fallback; product validation remains desktop-first by explicit request",
+    "strategy": "compatibility-fallback; acceptance is desktop-first by explicit request",
     "noHoverDependency": true,
     "noScrollHijacking": true,
     "lowBandwidthRequired": true,

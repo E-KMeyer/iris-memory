@@ -1,37 +1,25 @@
 # Storyboard operacional
 
-## Barra de comando — job: iniciar e supervisionar a execução
+## Seleção — comparar uma memória com as demais
 
-- Headline: IRIS Efficiency Observatory
-- Support: cinco cargas reais, sete curvas, três sistemas independentes.
-- CTA: Start
-- Movimento: conexão pulsa somente ao mudar de estado; Start confirma pressão sem atraso.
-- Aceite: status e CTA legíveis e utilizáveis sem animação.
+- Três botões identificam alvo, responsabilidade e cor da série.
+- Antes do resultado, sublinhado violeta; após resultado elegível, verde para vitória e vermelho para derrota.
+- Durante a execução o alvo fica congelado; depois pode ser trocado sobre os dados gravados.
 
-## Pulso de execução — job: tornar o progresso verificável
+## Coleta — ver tudo ao mesmo tempo
 
-- Headline: Pulso de medição
-- Support: cada segmento representa uma carga concluída, não tempo estimado.
-- Movimento: um feixe percorre os segmentos à medida que eventos `sample` chegam.
-- Aceite: progresso deriva de `series.length` e permanece compreensível por texto.
+- Sete gráficos ocupam uma única tela desktop.
+- Cada evento `sample` atualiza curvas, valores finais e progresso.
+- Todas as séries continuam presentes; a escolhida recebe maior peso de traço.
 
-## Sinais da Iris — job: responder eficiência sem apagar eficácia
+## Transição — sair da coleta
 
-- Headline: Sinais da Iris
-- Support: cobertura funcional, contexto estrutural, latência exata e ingestão durável.
-- Movimento: valores fazem uma transição curta quando recebem evidência nova.
-- Aceite: ausência de dado aparece como `N/D`; cobertura nunca é fundida em score de velocidade.
+- Ao receber `complete`, a grade faz fade e entra a análise ampliada.
+- O movimento não altera valores, coordenadas ou duração medida.
+- Com movimento reduzido, a troca é imediata.
 
-## Candidatos — job: explicar o que cada sistema realmente resolve
+## Revisão — comparar pontos gravados
 
-- Headline: Sistemas em prova
-- Support: papel, lacuna e cobertura sobre os oito gates.
-- Movimento: nenhum movimento contínuo; realce acompanha apenas a série em leitura.
-- Aceite: sistemas continuam distinguíveis por rótulo e padrão de linha, não apenas cor.
-
-## Curvas — job: comparar custo por carga
-
-- Headline: Contexto, latência e persistência
-- Support: marcadores são medidos; linhas entre eles são interpolação visual.
-- Movimento: entrada curta da grade, traço e marcadores; atualização preserva contexto espacial.
-- Aceite: título, unidade, direção, valores finais e alternativa textual permanecem disponíveis.
+- Sete seletores trocam a métrica exibida por fade curto.
+- O gráfico grande mantém os cinco pontos e a tabela mostra valor e posição de cada sistema.
+- A faixa superior mantém protocolo, gates e resultado do alvo à vista.

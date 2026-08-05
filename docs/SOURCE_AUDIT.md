@@ -109,6 +109,12 @@ before a transaction, detects rewrites, and imports append growth idempotently.
 OptMem summaries are ignored. The retained ideas are general architecture
 patterns—append evidence and rebuild compression—not source code.
 
+After an imported payload is redacted, replay safety retains only non-sensitive
+commitments: source-identity hash, record ordinal, SHA-256 of the original
+320-byte record and replay-URI hash. These tombstones cannot recover a path or
+payload, but they reject later truncation, byte rewrite and resurrection. An
+ambiguous older replay tombstone without the record digest fails closed.
+
 ## Iris Memory 0.1 prototype
 
 ### Strengths retained

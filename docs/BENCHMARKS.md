@@ -5,8 +5,10 @@ require frozen public datasets and an Iris-specific adversarial set.
 
 The first frozen implementation-efficiency comparison is recorded in
 [`COMPARATIVE_BENCHMARK.md`](COMPARATIVE_BENCHMARK.md). It validates operational
-capabilities and records the resolved graph-import and event-batch bottlenecks;
-it does not replace the quality evaluation planned below.
+capabilities and records the current graph-import and atomic event-batch
+frontiers; it does not replace the quality evaluation planned below.
+Its schema-v3 raw artifacts, including observations, CI95, outputs and source
+hashes, are published under [`benchmark-artifacts/`](benchmark-artifacts/).
 
 ## Baselines
 
@@ -108,6 +110,9 @@ tuning.
 - Treat runs with fewer than three repetitions as exploratory only.
   Decision-grade results require at least three repetitions and confidence
   intervals.
+- Suppress winners when the executed Iris tree, frozen baseline checkout,
+  executable/runtime environment or source-audit identity is dirty, incomplete
+  or changes during the run.
 - Publish raw per-question artifacts and failure cases.
 - Report quality-vs-token and quality-vs-cost curves, not only the best score.
 - Plot measured load points explicitly; connecting or smoothed lines are visual

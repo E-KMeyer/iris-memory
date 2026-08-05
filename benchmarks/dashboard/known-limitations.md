@@ -5,6 +5,6 @@
 - O proxy `ceil(codepoints / 3.5)` não é um tokenizer de modelo.
 - Artefatos de armazenamento carregam responsabilidades diferentes e não devem ser tratados como equivalentes.
 - A Iris ainda não passa o gate de extração estrutural nativa.
-- A execução visualmente validada ficou inelegível para ranking porque sua proveniência não estava ligada a fontes limpas e reproduzíveis; a interface expôs isso em vez de ocultar.
-- Desktop é o alvo principal. O layout estreito oferece fallback funcional, sem paridade de composição cinematográfica.
+- Execuções com árvore suja, fontes externas alteradas ou menos de três repetições exibem valores, mas suprimem posição e vitória/derrota.
+- Desktop 1440 × 900 é o alvo principal. A janela estreita oferece somente fallback funcional.
 - A conexão SSE é intencionalmente persistente; ferramentas que esperam `networkidle` precisam usar o snapshot renderizado como prontidão.

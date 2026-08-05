@@ -201,11 +201,18 @@ def test_dashboard_provenance_fails_closed_when_git_changes_during_run(
         "runtime_source_manifest_sha256": "runtime",
         "frozen_source_audit_sha256": "audit",
     }
+    external = {
+        "valid": True,
+        "optmem": {"commit": "optmem"},
+        "graphify": {"commit": "graphify"},
+    }
     monkeypatch.setattr(
         DASHBOARD.BASELINE,
         "_artifact_provenance",
         lambda **_kwargs: {
-            "iris_memory": {"commit_reproduces_executed_source": True}
+            "iris_memory": {"commit_reproduces_executed_source": True},
+            "optmem": {"tracked_dirty": False},
+            "graphify": {"dirty": False},
         },
     )
     monkeypatch.setattr(DASHBOARD, "_dashboard_source_snapshot", lambda: source_end)
@@ -233,12 +240,88 @@ def test_dashboard_provenance_fails_closed_when_git_changes_during_run(
         },
         graphify_bin=Path("graphify"),
         source_start=source_start,
+        external_start=external,
+        external_end=external,
     )
 
     iris = provenance["iris_memory"]
     assert iris["commit_reproduces_executed_source"] is False
     assert iris["dashboard_execution_identity"]["git_unchanged_during_run"] is False
     assert provenance["frozen_source_audit"]["sha256"] == "audit"
+
+
+def test_dashboard_provenance_fails_closed_when_external_identity_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    git = {
+        "commit": "same",
+        "dirty": False,
+        "dirty_entry_count": 0,
+        "status_sha256": "clean",
+        "commit_reproduces_executed_source": True,
+    }
+    source = {
+        "git": git,
+        "runtime_source_manifest_sha256": "runtime",
+        "frozen_source_audit_sha256": "audit",
+    }
+    monkeypatch.setattr(
+        DASHBOARD.BASELINE,
+        "_artifact_provenance",
+        lambda **_kwargs: {
+            "iris_memory": {"commit_reproduces_executed_source": True},
+            "optmem": {"tracked_dirty": False},
+            "graphify": {"dirty": False},
+        },
+    )
+    monkeypatch.setattr(DASHBOARD, "_dashboard_source_snapshot", lambda: source)
+    monkeypatch.setattr(
+        DASHBOARD, "LOADED_RUNTIME_SOURCE_MANIFEST_SHA256", "runtime"
+    )
+    external_start = {
+        "valid": True,
+        "optmem": {"commit": "start"},
+        "graphify": {"commit": "same"},
+    }
+    external_end = {
+        "valid": True,
+        "optmem": {"commit": "end"},
+        "graphify": {"commit": "same"},
+    }
+
+    provenance = DASHBOARD._dashboard_provenance(
+        optmem={
+            "commit": "commit",
+            "tree_hash": "tree",
+            "tracked_dirty": False,
+            "memo_sha256": "memo",
+            "allowed_untracked_count": 0,
+            "allowed_untracked_status_sha256": "empty",
+        },
+        graphify={
+            "commit": "commit",
+            "tree_hash": "tree",
+            "dirty": False,
+            "runtime_package_sha256": "package",
+            "runtime_environment": {"python": "test"},
+            "runtime_environment_sha256": "environment",
+            "version": "test",
+        },
+        graphify_bin=Path("graphify"),
+        source_start=source,
+        external_start=external_start,
+        external_end=external_end,
+    )
+
+    assert provenance["external_execution_identity"]["unchanged_during_run"] is False
+    assert provenance["optmem"]["tracked_dirty"] is True
+    assert provenance["graphify"]["dirty"] is False
+    _protocol, eligibility = DASHBOARD._dashboard_decision_eligibility(
+        config={"events": 100, "graph_nodes": 100, "repeats": 3},
+        provenance=provenance,
+    )
+    assert eligibility["eligible"] is False
+    assert "optmem_provenance_is_not_clean_and_complete" in eligibility["reasons"]
 
 
 def test_independent_qualification_does_not_hide_native_extraction_gap() -> None:
@@ -298,6 +381,92 @@ def test_bounded_context_gate_rejects_compact_but_incorrect_output() -> None:
     assert gates["iris_memory"]["bounded_context"] is False
 
 
+def test_series_masks_incorrect_tasks_and_preserves_audit_evidence() -> None:
+    iris, optmem, graphify = _system_results()
+    iris["bounded_context"].update(
+        raw_output="bounded synthetic evidence",
+        raw_output_sha256="bounded-hash",
+    )
+    iris["exact_retrieval"].update(
+        correct=False,
+        observations_ms=[4.0, 4.2, 4.4],
+        sample_count=3,
+        median_ci95_ms={"low": 4.0, "high": 4.4},
+        raw_output="wrong synthetic output",
+        raw_output_sha256="raw-hash",
+    )
+
+    point = DASHBOARD._series_point(
+        iris=iris,
+        optmem=optmem,
+        graphify=graphify,
+        events=100,
+        graph_nodes=100,
+    )
+
+    assert point["resource_qualification"]["exact_event"]["iris_memory"] is False
+    assert point["token_efficiency"]["exact_event"]["iris_memory"] is None
+    assert point["resource_views"]["exact_latency_ms"]["iris_memory"] is None
+    evidence = point["task_evidence"]["exact_event"]["iris_memory"]
+    assert evidence["correct"] is False
+    assert evidence["observations_ms"] == [4.0, 4.2, 4.4]
+    assert evidence["median_ci95_ms"] == {"low": 4.0, "high": 4.4}
+    assert evidence["raw_output"] == "wrong synthetic output"
+    assert evidence["raw_output_sha256"] == "raw-hash"
+    for system, gates in point["independent_gates"].items():
+        assert set(point["gate_evidence"][system]) == set(gates)
+        for gate, passed in gates.items():
+            assert point["gate_evidence"][system][gate]["passed"] is passed
+    bounded = point["gate_evidence"]["iris_memory"]["bounded_context"][
+        "details"
+    ]
+    assert bounded["raw_output"] == "bounded synthetic evidence"
+    assert bounded["raw_output_sha256"] == "bounded-hash"
+
+
+def test_result_summary_masks_an_incorrect_final_task_without_a_series() -> None:
+    iris, optmem, graphify = _system_results()
+    iris["exact_retrieval"]["correct"] = False
+
+    result = DASHBOARD._assemble_result(
+        iris=iris,
+        optmem=optmem,
+        graphify=graphify,
+        provenance=_provenance(),
+        config={"events": 100, "graph_nodes": 100, "repeats": 3},
+        elapsed_seconds=1.25,
+    )
+
+    assert result["token_efficiency"]["exact_event"]["iris_memory"] is None
+    assert result["resource_views"]["exact_latency_ms"]["iris_memory"] is None
+
+
+def test_final_readiness_requires_every_measured_point_to_pass() -> None:
+    iris, optmem, graphify = _system_results()
+    earlier = DASHBOARD._series_point(
+        iris=iris,
+        optmem=optmem,
+        graphify=graphify,
+        events=10,
+        graph_nodes=3,
+    )
+    earlier["independent_gates"]["iris_memory"]["exact_event_retrieval"] = False
+
+    result = DASHBOARD._assemble_result(
+        iris=iris,
+        optmem=optmem,
+        graphify=graphify,
+        provenance=_provenance(),
+        config={"events": 100, "graph_nodes": 100, "repeats": 3},
+        elapsed_seconds=1.25,
+        series=[earlier],
+    )
+
+    qualification = result["independent_readiness"]["qualification"]["iris_memory"]
+    assert qualification["passed"] == 6
+    assert "exact_event_retrieval" in qualification["missing"]
+
+
 def test_result_exposes_token_target_and_unsupported_values_as_null() -> None:
     iris, optmem, graphify = _system_results()
     result = DASHBOARD._assemble_result(
@@ -344,6 +513,11 @@ def test_result_declares_proxy_audit_and_visual_interpolation() -> None:
     assert native["evidence_sha256"] == "source-audit"
     assert native["executed_in_benchmark"] is False
     assert methodology["chart_series"]["synthetic_measurements"] is False
+    assert methodology["ingest_comparison"] == {
+        "iris_memory_boundary": "public in-process atomic batch API",
+        "optmem_boundary": "official fresh CLI import process",
+        "diagnostic_not_universal_winner": True,
+    }
 
 
 def test_query_runs_below_three_repeats_are_experimental_without_ranking() -> None:
