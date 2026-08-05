@@ -37,6 +37,7 @@ _within_budget = BENCHMARK["_within_budget"]
 _artifact_provenance = BENCHMARK["_artifact_provenance"]
 _git_provenance = BENCHMARK["_git_provenance"]
 _sha256_file = BENCHMARK["_sha256_file"]
+_run = BENCHMARK["_run"]
 _time_command = BENCHMARK["_time_command"]
 _write_optmem_import = BENCHMARK["_write_optmem_import"]
 _qualified_systems = BENCHMARK["_qualified_systems"]
@@ -331,6 +332,23 @@ def test_timed_command_excludes_warmups_and_emits_one_callback_per_observation(
         }
         for event in events
     )
+
+
+def test_subprocess_boundary_forces_utf8_evidence_on_every_host(monkeypatch):
+    captured: dict = {}
+
+    def fake_run(command, **kwargs):
+        captured.update(kwargs)
+        return subprocess.CompletedProcess(command, 0, "Bridge → Target", "")
+
+    monkeypatch.setattr(BENCHMARK["subprocess"], "run", fake_run)
+
+    result = _run(["synthetic-command"], env={"IRIS_SENTINEL": "present"})
+
+    assert result.stdout == "Bridge → Target"
+    assert captured["encoding"] == "utf-8"
+    assert captured["env"]["PYTHONIOENCODING"] == "utf-8"
+    assert captured["env"]["IRIS_SENTINEL"] == "present"
 
 
 def test_efficiency_qualification_does_not_hide_mandatory_failures():

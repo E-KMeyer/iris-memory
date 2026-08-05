@@ -28,7 +28,7 @@ Alvo: Chromium, 1440 × 900, servidor local.
 
 ## Integridade
 
-- 153 testes Python aprovados.
+- 154 testes Python aprovados.
 - lint, JavaScript e build aprovados.
 - 0 erros de console, exceções de página ou requisições falhas.
 - 0 overflow horizontal ou vertical em 1440 × 900 nos estados `running` e `complete`.

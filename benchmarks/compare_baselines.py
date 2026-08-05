@@ -392,11 +392,18 @@ def _run(
     env: dict[str, str] | None = None,
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
+    process_env = dict(os.environ)
+    if env is not None:
+        process_env.update(env)
+    # Captured CLI output is benchmark evidence.  Force one encoding on every
+    # host so Windows code pages cannot reject or corrupt arrows/Unicode labels.
+    process_env["PYTHONIOENCODING"] = "utf-8"
     return subprocess.run(
         command,
         cwd=cwd,
-        env=env,
+        env=process_env,
         text=True,
+        encoding="utf-8",
         capture_output=True,
         check=check,
         timeout=120,
