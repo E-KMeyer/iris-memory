@@ -1,0 +1,45 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: astral-sh/setup-uv@v9
+      - run: uv lock --check
+      - run: uv sync --frozen --extra dev
+      - run: uv run ruff check .
+      - run: uv run pytest
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@v9
+      - run: uv lock --check
+      - run: uv build
+      - run: python -m venv /tmp/iris-package-venv
+      - run: /tmp/iris-package-venv/bin/pip install dist/*.whl
+      - run: /tmp/iris-package-venv/bin/iris-memory --store /tmp/iris-ci-store init
+      - run: /tmp/iris-package-venv/bin/iris-memory --store /tmp/iris-ci-store add "CI evidence" --project ci
+      - run: /tmp/iris-package-venv/bin/iris-memory --store /tmp/iris-ci-store search "CI evidence" --project ci
+      - run: /tmp/iris-package-venv/bin/iris-memory --store /tmp/iris-ci-store verify
+      - run: uv run python benchmarks/run_synthetic.py --events 100 --repeats 2

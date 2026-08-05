@@ -1,0 +1,6 @@
+Iris Memory
+Copyright 2026 Iris Memory contributors.
+
+This repository contains an independent implementation inspired by general
+agent-memory concepts. It does not contain source code from OptMem. Graphify is
+consumed only through its documented graph.json data format and is not vendored.

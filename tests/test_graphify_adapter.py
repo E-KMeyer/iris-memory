@@ -1,0 +1,283 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import zlib
+
+import pytest
+
+from iris_memory.adapters import import_graphify
+from iris_memory.retrieval import HybridRetriever
+
+
+def _write_graph(path, *, include_database=True, database_label="UserDatabase"):
+    nodes = [
+        {
+            "id": "auth",
+            "label": "AuthService",
+            "type": "class",
+            "source_file": "src/auth.py",
+            "source_location": "L10",
+        },
+        {
+            "id": "token",
+            "label": "TokenValidator",
+            "type": "function",
+            "source_file": "src/token.py",
+            "source_location": "L20",
+        },
+    ]
+    links = [
+        {
+            "source": "auth",
+            "target": "token",
+            "relation": "calls",
+            "confidence": "EXTRACTED",
+        }
+    ]
+    if include_database:
+        nodes.append({"id": "db", "label": database_label, "type": "database"})
+        links.append(
+            {
+                "source": "token",
+                "target": "db",
+                "relation": "reads",
+                "confidence": "INFERRED",
+            }
+        )
+    path.write_text(
+        json.dumps(
+            {
+                "directed": False,
+                "multigraph": False,
+                "graph": {"built_at_commit": "abc123"},
+                "nodes": nodes,
+                "links": links,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_import_is_idempotent_and_graph_query_expands_paths(store, tmp_path):
+    graph = tmp_path / "graph.json"
+    _write_graph(graph)
+    first = import_graphify(store, graph, project="code")
+    second = import_graphify(store, graph, project="code")
+
+    assert first.node_count == 3
+    assert first.edge_count == 2
+    assert second.reused
+
+    hits = HybridRetriever(store).search("AuthService", project="code", graph_depth=2, limit=10)
+    assert any("AuthService — calls → TokenValidator" in hit.text for hit in hits)
+    assert any("UserDatabase" in hit.text for hit in hits)
+    assert all(hit.metadata.get("confidence_label") != "UNKNOWN" for hit in hits)
+
+
+def test_new_snapshot_deactivates_removed_nodes(store, tmp_path):
+    graph = tmp_path / "graph.json"
+    _write_graph(graph)
+    import_graphify(store, graph, project="code")
+    _write_graph(graph, include_database=False)
+    with pytest.raises(ValueError, match="removes previously active identities"):
+        import_graphify(store, graph, project="code")
+    with pytest.raises(ValueError, match="shrink_reason"):
+        import_graphify(store, graph, project="code", allow_shrink=True)
+
+    import_graphify(
+        store,
+        graph,
+        project="code",
+        allow_shrink=True,
+        shrink_reason="verified database removal",
+    )
+    with store._connect() as connection:
+        activation = connection.execute(
+            """
+            SELECT reason, removed_node_count, removed_edge_count
+            FROM graph_import_activations
+            ORDER BY activated_at DESC, id DESC LIMIT 1
+            """
+        ).fetchone()
+    assert activation["reason"] == "verified database removal"
+    assert activation["removed_node_count"] == 1
+    assert activation["removed_edge_count"] == 1
+
+    hits = HybridRetriever(store).search("UserDatabase", project="code", limit=10)
+    assert not hits
+
+
+def test_learning_sidecar_is_preserved_as_retrieval_evidence(store, tmp_path):
+    graph = tmp_path / "graph.json"
+    _write_graph(graph)
+    (tmp_path / ".graphify_learning.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "nodes": {
+                    "auth": {
+                        "status": "preferred",
+                        "score": 1.5,
+                        "uses": 3,
+                        "last": "2026-08-05",
+                        "provenance": [
+                            {"q": "How does auth work?", "date": "2026-08-05", "outcome": "useful"}
+                        ],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    import_graphify(store, graph, project="code")
+
+    hits = HybridRetriever(store).search("AuthService", project="code", limit=10)
+    auth = next(hit for hit in hits if hit.doc_type == "graph_node" and "AuthService" in hit.text)
+    assert auth.metadata["learning"]["status"] == "preferred"
+    assert auth.metadata["learning"]["uses"] == 3
+
+
+def test_dangling_endpoints_become_explicit_ambiguous_placeholders(store, tmp_path):
+    graph = tmp_path / "graph.json"
+    graph.write_text(
+        json.dumps(
+            {
+                "nodes": [{"id": "caller", "label": "Caller"}],
+                "links": [
+                    {
+                        "source": "caller",
+                        "target": "external.symbol",
+                        "relation": "calls",
+                        "confidence": "INFERRED",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = import_graphify(store, graph, project="code")
+    assert report.source_node_count == 1
+    assert report.placeholder_node_count == 1
+    assert report.node_count == 2
+
+    hits = HybridRetriever(store).search("external.symbol", project="code", limit=10)
+    placeholder = next(hit for hit in hits if hit.doc_type == "graph_node")
+    assert placeholder.confidence == pytest.approx(0.35)
+    assert placeholder.metadata["confidence_label"] == "AMBIGUOUS"
+
+    strict_store = type(store).create(tmp_path / "strict-store")
+    with pytest.raises(ValueError, match="absent from the snapshot"):
+        import_graphify(strict_store, graph, project="code", materialize_dangling=False)
+
+
+def test_reimporting_an_inactive_snapshot_restores_its_projection(store, tmp_path):
+    graph = tmp_path / "graph.json"
+    _write_graph(graph, database_label="Database A")
+    first = import_graphify(store, graph, project="code")
+    _write_graph(graph, database_label="Database B")
+    second = import_graphify(store, graph, project="code")
+    _write_graph(graph, database_label="Database A")
+    restored = import_graphify(store, graph, project="code")
+
+    assert first.id == restored.id
+    assert first.id != second.id
+    assert not restored.reused
+    hits = HybridRetriever(store).search("Database A", project="code", limit=10)
+    assert any("Database A" in hit.text for hit in hits)
+    assert not any("Database B" in hit.text for hit in hits)
+
+
+def test_real_graphify_fields_and_compressed_source_are_preserved(store, tmp_path):
+    graph = tmp_path / "graph.json"
+    raw = {
+        "built_at_commit": "frozen-commit",
+        "nodes": [{"id": "typed", "label": "Typed", "file_type": "code"}],
+        "links": [],
+    }
+    graph.write_text(json.dumps(raw), encoding="utf-8")
+    report = import_graphify(store, graph, project="code")
+
+    assert report.source_commit == "frozen-commit"
+    hits = HybridRetriever(store).search("Typed", project="code", limit=10)
+    assert any("Typed (code)" in hit.text for hit in hits)
+    with store._connect() as connection:
+        row = connection.execute(
+            "SELECT graph_digest, graph_blob_zlib FROM graph_imports WHERE id = ?",
+            (report.id,),
+        ).fetchone()
+    assert row["graph_digest"] == hashlib.sha256(graph.read_bytes()).hexdigest()
+    assert zlib.decompress(row["graph_blob_zlib"]) == graph.read_bytes()
+
+
+def test_duplicate_graphify_edge_keys_do_not_collapse_multiedges(store, tmp_path):
+    graph = tmp_path / "graph.json"
+    edge = {
+        "source": "a",
+        "target": "b",
+        "relation": "calls",
+        "key": "same",
+        "confidence": "EXTRACTED",
+    }
+    graph.write_text(
+        json.dumps(
+            {
+                "nodes": [{"id": "a"}, {"id": "b"}],
+                "links": [edge, edge],
+            }
+        ),
+        encoding="utf-8",
+    )
+    report = import_graphify(store, graph, project="code")
+
+    with store._connect() as connection:
+        active_edges = connection.execute(
+            "SELECT count(*) FROM graph_edges WHERE project = 'code' AND active = 1"
+        ).fetchone()[0]
+    assert report.edge_count == 2
+    assert active_edges == 2
+
+
+def test_learning_staleness_is_recomputed_when_source_changes(store, tmp_path):
+    source = tmp_path / "auth.py"
+    source.write_text("def auth(): pass\n", encoding="utf-8")
+    fingerprint = hashlib.sha256(source.read_bytes()).hexdigest()
+    graph = tmp_path / "graph.json"
+    graph.write_text(
+        json.dumps(
+            {
+                "nodes": [
+                    {
+                        "id": "auth",
+                        "label": "Auth",
+                        "file_type": "function",
+                        "source_file": str(source),
+                    }
+                ],
+                "links": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / ".graphify_learning.json").write_text(
+        json.dumps(
+            {
+                "nodes": {
+                    "auth": {
+                        "status": "preferred",
+                        "source_file": str(source),
+                        "code_fingerprint": fingerprint,
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    import_graphify(store, graph, project="code")
+
+    fresh = HybridRetriever(store).search("Auth", project="code", limit=5)[0]
+    assert fresh.metadata["learning"]["stale"] is False
+    source.write_text("def auth(): return True\n", encoding="utf-8")
+    stale = HybridRetriever(store).search("Auth", project="code", limit=5)[0]
+    assert stale.metadata["learning"]["stale"] is True

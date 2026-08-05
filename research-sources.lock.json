@@ -1,0 +1,20 @@
+{
+  "schema": "iris-research-sources-v1",
+  "audited_at": "2026-08-05",
+  "sources": {
+    "optmem": {
+      "repository": "https://github.com/VictorTaelin/OptMem",
+      "commit": "1fb164cf39028047781f72ac3bb1e5a691c1dcb0",
+      "license": null,
+      "usage": "external research baseline and user-owned LOG.txt migration only"
+    },
+    "graphify": {
+      "repository": "https://github.com/Graphify-Labs/graphify",
+      "commit": "4e7e6b1f7e0df10ed07d5f28f9189bbde42940f1",
+      "package": "graphifyy",
+      "version": "0.9.33",
+      "license": "Apache-2.0 with retained MIT notice",
+      "usage": "optional pinned structural producer through graph.json"
+    }
+  }
+}
