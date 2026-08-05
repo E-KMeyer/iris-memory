@@ -6,8 +6,9 @@
 2. Pressionar `Start`.
 3. Acompanhar sete gráficos simultâneos e cinco cargas reais sem scroll.
 4. Ao concluir, analisar um gráfico ampliado.
-5. Alternar entre tokens, latência, ingestão e armazenamento sem perder os pontos gravados.
-6. Trocar a memória-alvo para recalcular destaque, posição e vitória/derrota sobre o mesmo ensaio.
+5. Usar `Ver grade` e `Ver análise` para alternar as duas leituras sem repetir a execução.
+6. Alternar entre tokens, latência, ingestão e armazenamento sem perder os pontos gravados.
+7. Trocar a memória-alvo para recalcular destaque, posição e vitória/derrota sobre o mesmo ensaio.
 
 ## Hierarquia fixa
 
@@ -20,7 +21,7 @@
 
 - `idle`: grade ao vivo sem dados.
 - `running`: alvo bloqueado, pontos entram via SSE.
-- `complete`: análise ampliada com série persistida pelo servidor.
+- `complete`: análise ampliada ou grade completa, ambas sobre a série persistida pelo servidor.
 - `ineligible`: valores continuam visíveis, classificação é suprimida.
 - `error` e `offline`: falha de execução e conexão são distintas.
 

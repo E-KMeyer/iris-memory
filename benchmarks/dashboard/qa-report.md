@@ -10,13 +10,14 @@ Alvo: Chromium, 1440 × 900, servidor local.
 3. Os sete gráficos permaneceram simultâneos no painel `live` durante a coleta.
 4. A execução terminou em 5/5 e abriu automaticamente o painel `review`.
 5. O gráfico ampliado exibiu séries, pontos e três linhas de valores finais.
-6. A troca para “Ingestão” alterou gráfico, tabela, direção e resultado por fade.
-7. A troca do alvo para Graphify atualizou destaque e estado sem repetir o benchmark.
-8. O PID e o horário de início permaneceram iguais antes e depois do Start.
+6. `Ver grade` recuperou os sete gráficos gravados e `Ver análise` retornou ao gráfico ampliado sem nova execução.
+7. A troca para “Ingestão” alterou gráfico, tabela, direção e resultado por fade.
+8. A troca do alvo para Graphify atualizou destaque e estado sem repetir o benchmark.
+9. O PID e o horário de início permaneceram iguais antes e depois do Start.
 
 ## Integridade
 
-- 112 testes Python aprovados.
+- 131 testes Python aprovados.
 - lint, JavaScript e build aprovados.
 - 0 erros de console, exceções de página ou requisições falhas.
 - 0 overflow horizontal ou vertical em 1440 × 900 nos estados `running` e `complete`.

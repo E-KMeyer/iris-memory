@@ -1991,15 +1991,17 @@ def _read_running_pid(pid_path: Path) -> int | None:
         pid = int(pid_path.read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         return None
+    proc_cmdline = Path(f"/proc/{pid}/cmdline")
+    # Check the trusted identity source before probing the PID.  In particular,
+    # os.kill(pid, 0) is not a portable existence check on Windows.
+    if not proc_cmdline.exists():
+        return None
     try:
         os.kill(pid, 0)
     except (OSError, ProcessLookupError):
         return None
-    proc_cmdline = Path(f"/proc/{pid}/cmdline")
     # A reused PID must never authorize SIGTERM against an unrelated process.
     # Without a trusted process-identity source, daemon control fails closed.
-    if not proc_cmdline.exists():
-        return None
     try:
         command = proc_cmdline.read_bytes().replace(b"\0", b" ")
     except OSError:

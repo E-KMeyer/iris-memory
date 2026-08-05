@@ -22,6 +22,7 @@ Interface: `http://127.0.0.1:8765`.
 - Start é a única ação que inicia trabalho.
 - Sete gráficos permanecem simultâneos durante a coleta.
 - `complete` abre automaticamente o gráfico ampliado.
+- `Ver grade` e `Ver análise` alternam as visualizações do mesmo resultado, sem nova execução.
 - Trocar alvo ou métrica não repete nem altera a medição gravada.
 - Verde/vermelho só aparecem se a execução for elegível; amarelo bloqueia conclusão em árvore suja.
 - Posições seguem a direção da métrica; `N/D` não participa do ranking.

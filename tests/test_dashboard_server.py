@@ -4,6 +4,7 @@ import copy
 import hashlib
 import importlib.util
 import sys
+from functools import cache
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -29,15 +30,23 @@ IRIS_STRUCTURAL_OUTPUT = "s" * 630
 GRAPHIFY_STRUCTURAL_OUTPUT = "g" * 413
 
 
+@cache
+def _cached_bootstrap_interval(
+    observations: tuple[float, ...],
+) -> tuple[float, float]:
+    interval = DASHBOARD.BASELINE._bootstrap_median_ci95(list(observations))
+    return float(interval["low"]), float(interval["high"])
+
+
 def _timing_evidence(median_ms: float, raw_output: str | None = None) -> dict[str, Any]:
     delta = median_ms * 0.05
     observations = [median_ms - delta, median_ms, median_ms + delta]
-    interval = DASHBOARD.BASELINE._bootstrap_median_ci95(observations)
+    interval_low, interval_high = _cached_bootstrap_interval(tuple(observations))
     evidence: dict[str, Any] = {
         "sample_count": 3,
         "observations_ms": observations,
         "median_ms": median_ms,
-        "median_ci95_ms": interval,
+        "median_ci95_ms": {"low": interval_low, "high": interval_high},
         "median_ci95_method": "deterministic_nonparametric_percentile_bootstrap",
         "median_ci95_resamples": DASHBOARD.BASELINE.BOOTSTRAP_RESAMPLES,
         "median_ci95_seed": DASHBOARD.BASELINE.STATISTICAL_BOOTSTRAP_SEED,

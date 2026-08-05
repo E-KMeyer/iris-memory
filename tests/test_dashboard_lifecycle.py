@@ -134,7 +134,11 @@ def test_pid_control_fails_closed_without_process_identity(
             return False
         return original_exists(path)
 
+    def fail_if_signaled(*_args: object) -> None:
+        raise AssertionError("PID must not be probed without a trusted identity source")
+
     monkeypatch.setattr(Path, "exists", exists_without_proc)
+    monkeypatch.setattr(DASHBOARD.os, "kill", fail_if_signaled)
 
     assert DASHBOARD._read_running_pid(pid_path) is None
 

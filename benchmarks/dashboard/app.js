@@ -52,6 +52,10 @@ const ui = {
   readinessDetail: document.querySelector("#readiness-detail"),
   metricCaveat: document.querySelector("#metric-caveat"),
   livePanel: document.querySelector("#live-panel"),
+  liveModeLabel: document.querySelector("#live-mode-label"),
+  liveTitle: document.querySelector("#live-title"),
+  showGridButton: document.querySelector("#show-grid"),
+  showReviewButton: document.querySelector("#show-review"),
   reviewPanel: document.querySelector("#review-panel"),
   metricTabs: [...document.querySelectorAll("[data-chart]")],
   analysisCard: document.querySelector("#analysis-card"),
@@ -79,6 +83,7 @@ const state = {
   target: SYSTEMS.includes(storedTarget) ? storedTarget : "iris_memory",
   activeMetric: charts[0].key,
   metricSwapTimer: null,
+  panelMode: "live",
 };
 
 function getPath(value, path) {
@@ -479,10 +484,14 @@ function renderAnalysis() {
 
 function render() {
   const completed = state.status === "complete";
+  const visiblePanel = completed ? state.panelMode : "live";
   document.body.dataset.runState = state.status;
-  document.body.dataset.panel = completed ? "review" : "live";
-  ui.livePanel.setAttribute("aria-hidden", String(completed));
-  ui.reviewPanel.setAttribute("aria-hidden", String(!completed));
+  document.body.dataset.panel = visiblePanel;
+  ui.livePanel.setAttribute("aria-hidden", String(visiblePanel !== "live"));
+  ui.reviewPanel.setAttribute("aria-hidden", String(visiblePanel !== "review"));
+  ui.showReviewButton.hidden = !completed;
+  ui.liveModeLabel.textContent = completed ? "RESULTADO EM GRADE" : "MEDIÇÕES AO VIVO";
+  ui.liveTitle.textContent = completed ? "Todos os sinais gravados" : "Todos os sinais";
   ui.button.disabled = state.status === "running";
   ui.buttonLabel.textContent = state.status === "running" ? "Executando" : "Start";
   ui.status.textContent = state.latestMessage;
@@ -502,6 +511,7 @@ function completionMessage(result) {
 
 function resetForRun(config = null) {
   state.status = "running";
+  state.panelMode = "live";
   state.startedAt = new Date();
   state.series = [];
   state.result = null;
@@ -512,13 +522,17 @@ function resetForRun(config = null) {
 }
 
 function applySnapshot(snapshot) {
+  const wasComplete = state.status === "complete";
   state.status = snapshot.status ?? "idle";
   state.startedAt = snapshot.started_at ? new Date(snapshot.started_at) : null;
   state.series = snapshot.series ?? snapshot.result?.benchmark_series ?? [];
   state.result = snapshot.result ?? null;
   state.config = snapshot.config ?? snapshot.result?.config ?? null;
   state.totalPoints = snapshot.point_total ?? snapshot.result?.benchmark_series?.length ?? snapshot.config?.samples ?? 5;
-  if (state.status === "complete") state.latestMessage = completionMessage(snapshot.result);
+  if (state.status === "complete") {
+    if (!wasComplete) state.panelMode = "review";
+    state.latestMessage = completionMessage(snapshot.result);
+  }
   else if (state.status === "running") state.latestMessage = `Executando · ${state.series.length}/${state.totalPoints}`;
   else if (state.status === "error") state.latestMessage = snapshot.error ?? "Falha";
   else state.latestMessage = "Pronto";
@@ -542,6 +556,7 @@ function handleEvent(event) {
       break;
     case "complete":
       state.status = "complete";
+      state.panelMode = "review";
       state.result = event.result;
       state.series = event.result.benchmark_series ?? state.series;
       state.config = event.result.config ?? state.config;
@@ -605,6 +620,15 @@ function updateClock() {
 }
 
 ui.button.addEventListener("click", startBenchmark);
+ui.showGridButton.addEventListener("click", () => {
+  state.panelMode = "live";
+  render();
+});
+ui.showReviewButton.addEventListener("click", () => {
+  if (state.status !== "complete") return;
+  state.panelMode = "review";
+  render();
+});
 for (const button of ui.targetButtons) {
   button.addEventListener("click", () => {
     if (state.status === "running") return;
