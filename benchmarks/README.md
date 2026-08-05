@@ -15,3 +15,26 @@ The planned evaluation matrix in
 [`docs/BENCHMARKS.md`](../docs/BENCHMARKS.md) freezes the reader model,
 embedder, token budget, commits and datasets before comparing OptMem, Graphify
 and Iris Memory.
+
+## Frozen baseline comparison
+
+`compare_baselines.py` runs the same deterministic operational probes against
+Iris Memory, OptMem at commit
+`1fb164cf39028047781f72ac3bb1e5a691c1dcb0`, and Graphify `0.9.33`. Each timed
+query starts a new CLI process. Unsupported capabilities are recorded as
+unsupported instead of being treated as fast successes.
+
+```bash
+uv run python benchmarks/compare_baselines.py \
+  --events 10000 \
+  --graph-nodes 10000 \
+  --repeats 15 \
+  --optmem-repo /path/to/VictorTaelin/OptMem \
+  --graphify-bin .venv/bin/graphify \
+  --out benchmark-results/comparison-10k.json
+```
+
+The workload covers exact retrieval, historical/current facts, project-scope
+isolation, two-hop structural traversal, bounded context and audited
+redaction. The measured 2026-08-05 run and interpretation are documented in
+[`docs/COMPARATIVE_BENCHMARK.md`](../docs/COMPARATIVE_BENCHMARK.md).

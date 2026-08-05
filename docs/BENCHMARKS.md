@@ -3,6 +3,11 @@
 The synthetic runner is a regression smoke test. Claims about memory quality
 require frozen public datasets and an Iris-specific adversarial set.
 
+The first frozen implementation-efficiency comparison is recorded in
+[`COMPARATIVE_BENCHMARK.md`](COMPARATIVE_BENCHMARK.md). It validates operational
+capabilities and exposes a graph-import scaling bottleneck; it does not replace
+the quality evaluation planned below.
+
 ## Baselines
 
 1. no memory;
